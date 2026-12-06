@@ -1,0 +1,43 @@
+#include <tunables/global>
+
+profile phone_bridge flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # Files: the container's own file system, its data and its configuration folder
+  file,
+  signal (send) set=(kill,term,int,hup,cont),
+
+  # SIP, RTP, the VPN and the Home Assistant API
+  network,
+
+  # S6-Overlay
+  /init ix,
+  /bin/** ix,
+  /usr/bin/** ix,
+  /run/{s6,s6-rc*,service}/** ix,
+  /package/** ix,
+  /command/** ix,
+  /etc/s6-overlay/** rwix,
+  /run/{,**} rwk,
+  /dev/tty rw,
+
+  # Bashio
+  /usr/lib/bashio/** ix,
+  /tmp/** rwk,
+
+  # Options and the user's files (VPN file, sounds)
+  /data/** rw,
+  /config/** r,
+
+  # Built-in VPN client: tunnel device, addresses and routes inside the container
+  capability net_admin,
+  /dev/net/tun rw,
+
+  # Start-up of the container's init system
+  capability chown,
+  capability dac_override,
+  capability fsetid,
+  capability kill,
+  capability setgid,
+  capability setuid,
+}

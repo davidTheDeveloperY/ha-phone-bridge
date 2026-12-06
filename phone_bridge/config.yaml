@@ -1,0 +1,104 @@
+# https://developers.home-assistant.io/docs/apps/configuration
+name: Phone Bridge
+version: "0.1.0"
+slug: phone_bridge
+description: >-
+  Makes Home Assistant a SIP extension of your PBX: place and receive phone
+  calls, react to keypad codes, play messages and listen to a camera's live
+  audio. Optional built-in OpenVPN or WireGuard client that stays inside the app.
+url: https://github.com/davidTheDeveloperY/ha-phone-bridge
+# Pre-built images are published by .github/workflows/builder.yaml. While the
+# line below is commented out, the app is built on your machine at install time.
+# image: ghcr.io/davidthedevelopery/phone-bridge
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: application
+boot: auto
+stage: experimental
+timeout: 25
+stdin: true
+homeassistant_api: true
+services:
+  - mqtt:want
+privileged:
+  - NET_ADMIN
+devices:
+  - /dev/net/tun
+map:
+  - type: app_config
+    read_only: true
+ports:
+  5060/udp: null
+  5060/tcp: null
+  10000/udp: null
+  10001/udp: null
+options:
+  sip:
+    server: ""
+    username: ""
+    password: ""
+    transport: udp
+    register: true
+  vpn:
+    type: none
+    routes: []
+  codecs:
+    - PCMU
+    - PCMA
+  contacts: []
+  outgoing_calls: contacts
+  incoming_calls: contacts
+  block_entities: []
+  streams: []
+  max_calls_per_hour: 6
+  max_call_minutes: 15
+  ring_timeout: 40
+  idle_timeout: 30
+  dtmf_timeout: 3
+  feedback_tones: true
+  log_level: info
+schema:
+  sip:
+    server: str
+    username: str
+    password: password
+    auth_username: "str?"
+    display_name: "str?"
+    transport: list(udp|tcp)
+    register: bool
+    register_interval: "int(60,3600)?"
+    local_port: "port?"
+    rtp_port: "port?"
+    public_address: "str?"
+  vpn:
+    type: list(none|openvpn|wireguard)
+    config_file: "str?"
+    routes:
+      - str
+    username: "str?"
+    password: "password?"
+    extra_args: "str?"
+  codecs:
+    - list(PCMU|PCMA|G722|GSM)
+  contacts:
+    - name: str
+      number: "match(^\\+?[0-9*#]{1,32}$)"
+  outgoing_calls: list(contacts|any|disabled)
+  incoming_calls: list(contacts|any|disabled)
+  pin: "match(^[0-9]{4,12}$)?"
+  block_entities:
+    - "match(^[a-z_]+\\.[a-z0-9_]+$)"
+  streams:
+    - name: "match(^[A-Za-z0-9_-]{1,32}$)"
+      url: str
+  tts_engine: "str?"
+  tts_language: "str?"
+  max_calls_per_hour: int(1,120)
+  max_call_minutes: int(1,240)
+  ring_timeout: int(5,180)
+  idle_timeout: int(5,600)
+  dtmf_timeout: int(1,15)
+  feedback_tones: bool
+  log_level: list(debug|info|warning|error)

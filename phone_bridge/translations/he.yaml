@@ -1,0 +1,129 @@
+configuration:
+  sip:
+    name: חשבון SIP
+    description: השלוחה ש-Home Assistant נרשם איתה במרכזייה.
+    fields:
+      server:
+        name: שרת
+        description: שם או כתובת IP של המרכזייה, אפשר להוסיף ‎:port.
+      username:
+        name: שלוחה
+        description: מספר השלוחה או שם משתמש ה-SIP.
+      password:
+        name: סיסמה
+        description: סיסמת ה-SIP של השלוחה.
+      auth_username:
+        name: שם לאימות
+        description: רק אם המרכזייה משתמשת בשם אחר לאימות.
+      display_name:
+        name: שם לתצוגה
+        description: השם שמוצג למי שמתקשרים אליו.
+      transport:
+        name: תעבורה
+        description: UDP (הנפוץ) או TCP.
+      register:
+        name: רישום
+        description: להירשם במרכזייה. נדרש כדי לקבל שיחות.
+      register_interval:
+        name: מרווח רישום
+        description: מספר השניות בין חידושי הרישום.
+      local_port:
+        name: פורט SIP מקומי
+        description: הפורט שעליו האפליקציה מאזינה ל-SIP.
+      rtp_port:
+        name: פורט שמע ראשון
+        description: הפורט המקומי הראשון לשמע השיחה (RTP).
+      public_address:
+        name: כתובת חיצונית
+        description: >-
+          הכתובת שמוצגת למרכזייה. נדרש רק בלי VPN, מול מרכזייה ברשת הביתית
+          שלא מתמודדת עם NAT.
+  vpn:
+    name: VPN
+    description: >-
+      לקוח VPN אופציונלי שרץ רק בתוך האפליקציה. הוא לא משנה את הניתוב של
+      מחשב ה-Home Assistant או של אפליקציות אחרות.
+    fields:
+      type:
+        name: סוג
+        description: none (ללא), OpenVPN או WireGuard.
+      config_file:
+        name: קובץ הגדרות
+        description: שם הקובץ בתיקיית ההגדרות של האפליקציה, לדוגמה client.ovpn.
+      routes:
+        name: רשתות מנותבות
+        description: >-
+          הרשתות שעוברות דרך המנהרה, לדוגמה 10.9.0.0/24. ריק: לפי הנתיבים
+          שכתובים בקובץ ה-VPN. נתיב ברירת מחדל לעולם לא מתקבל.
+      username:
+        name: שם משתמש
+        description: רק לשרת OpenVPN שדורש שם משתמש וסיסמה.
+      password:
+        name: סיסמה
+        description: רק לשרת OpenVPN שדורש שם משתמש וסיסמה.
+      extra_args:
+        name: אפשרויות OpenVPN נוספות
+        description: אפשרויות נוספות לשורת הפקודה, לשרתים ישנים.
+  codecs:
+    name: קודקים של שמע
+    description: לפי סדר עדיפות. PCMU ו-PCMA עובדים כמעט עם כל מרכזייה.
+  contacts:
+    name: אנשי קשר
+    description: האנשים והמספרים שהאפליקציה מכירה. אפשר לחייג לפי שם.
+  outgoing_calls:
+    name: שיחות יוצאות
+    description: >-
+      contacts: מחייגים רק למספרים שברשימת אנשי הקשר. any: לכל מספר.
+      disabled: בלי שיחות יוצאות.
+  incoming_calls:
+    name: שיחות נכנסות
+    description: >-
+      contacts: עונים רק למתקשרים שברשימת אנשי הקשר. any: לכולם (מומלץ
+      להגדיר קוד PIN). disabled: בלי שיחות נכנסות.
+  pin:
+    name: קוד PIN
+    description: >-
+      אופציונלי, 4 עד 12 ספרות. המתקשר מקיש אותו ואחריו #, ורק אז קודים
+      עוברים ל-Home Assistant.
+  block_entities:
+    name: ישויות חוסמות
+    description: >-
+      כל עוד אחת מהישויות האלה אינה "off", לא מחייגים ולא עונים. מתאים למצב
+      "נא לא להפריע" ולשבת ויום טוב.
+  streams:
+    name: זרמי שמע
+    description: >-
+      זרמים חיים עם שם (rtsp://‏, http://‏, https://‏, rtmp://) שאפשר להאזין
+      להם בשיחה, לדוגמה מצלמה מ-go2rtc או מ-Frigate.
+  tts_engine:
+    name: מנוע דיבור
+    description: ישות TTS להקראת הודעות, לדוגמה tts.google_translate_en_com.
+  tts_language:
+    name: שפת הדיבור
+    description: "קוד השפה למנוע, לדוגמה he. ריק: ברירת המחדל של המנוע."
+  max_calls_per_hour:
+    name: שיחות בשעה
+    description: מגבלת בטיחות לשיחות יוצאות.
+  max_call_minutes:
+    name: אורך שיחה מרבי
+    description: שיחה מסתיימת אחרי מספר הדקות הזה.
+  ring_timeout:
+    name: זמן צלצול
+    description: מספר השניות שממתינים למענה.
+  idle_timeout:
+    name: זמן המתנה
+    description: שיחה שנענתה, בלי השמעה ובלי הקשות, מסתיימת אחרי מספר השניות הזה.
+  dtmf_timeout:
+    name: הפסקה בין הקשות
+    description: קוד מסתיים ב-# או אחרי מספר השניות הזה בלי הקשה.
+  feedback_tones:
+    name: צלילי משוב
+    description: להשמיע צליל מוכנות במענה וצליל קצר אחרי כל קוד.
+  log_level:
+    name: רמת לוג
+    description: debug מציג לוג מלא של SIP ושל ה-VPN.
+network:
+  5060/udp: SIP ב-UDP. נדרש רק בלי VPN, מול מרכזייה שלא מתמודדת עם NAT.
+  5060/tcp: SIP ב-TCP. נדרש רק בלי VPN, מול מרכזייה שלא מתמודדת עם NAT.
+  10000/udp: שמע השיחה (RTP). נדרש רק בלי VPN, מול מרכזייה שלא מתמודדת עם NAT.
+  10001/udp: בקרת שמע השיחה (RTCP). נדרש רק בלי VPN, מול מרכזייה שלא מתמודדת עם NAT.

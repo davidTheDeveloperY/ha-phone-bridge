@@ -1,0 +1,25 @@
+# Test bench for the Phone Bridge app. Started by run_tests.py.
+name: phone-bridge-test
+services:
+  pbx:
+    build: ./pbx
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun"]
+    volumes: ["${SHARED:?}:/shared"]
+    networks: [bench]
+  supervisor:
+    image: python:3.12-alpine
+    command: ["python", "-u", "/mock/supervisor.py"]
+    volumes: ["./mock:/mock:ro"]
+    ports: ["127.0.0.1::80"]   # test control API, on a free local port
+    networks: [bench]
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    volumes: ["./go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro"]
+    networks: [bench]
+  mqtt:
+    image: eclipse-mosquitto:2
+    command: ["sh", "-c", "printf 'listener 1883\\nallow_anonymous true\\n' > /tmp/m.conf && exec mosquitto -c /tmp/m.conf"]
+    networks: [bench]
+networks:
+  bench: {}

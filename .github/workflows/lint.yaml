@@ -1,0 +1,40 @@
+name: Lint
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Lint app configuration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Run Home Assistant App Lint
+        uses: frenck/action-addon-linter@v2.21
+        with:
+          path: "./phone_bridge"
+
+  python:
+    name: Lint and unit-test the Python code
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Ruff
+        run: |
+          pipx run ruff check --line-length 120 --select E,F,W,B,UP,SIM --ignore E501,SIM105 phone_bridge/rootfs/opt/phone_bridge tests
+          pipx run ruff format --check --line-length 120 phone_bridge/rootfs/opt/phone_bridge tests
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -p "test_unit.py"

@@ -1,0 +1,7 @@
+# A "camera" that plays a steady 1000 Hz tone.
+streams:
+  tone: "exec:ffmpeg -re -f lavfi -i sine=frequency=1000:sample_rate=8000 -c:a pcm_alaw -f rtsp {output}"
+api:
+  listen: ":1984"
+rtsp:
+  listen: ":8554"

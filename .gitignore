@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.DS_Store
+# never commit credentials or VPN files
+*.ovpn
+*.key
+*.pem
+wg*.conf
+options.json
+secrets.yaml

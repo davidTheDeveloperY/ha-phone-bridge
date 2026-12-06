@@ -1,0 +1,298 @@
+# Phone Bridge
+
+Phone Bridge registers Home Assistant as one SIP extension of your phone system
+(PBX). With it, Home Assistant can:
+
+- **Call a phone** and play a tone, a sound file, a spoken message, or the
+  **live audio of a camera** (any RTSP or HTTP stream, for example from go2rtc
+  or Frigate).
+- **Be called.** A caller hears a ready tone and can type codes on the keypad.
+  Every code arrives in Home Assistant as an event that carries the caller's
+  number, so an automation can decide what to do: arm something, open
+  something, or let the caller listen to a room.
+- Reach a PBX that is only available through a VPN. The app has a built-in
+  **OpenVPN and WireGuard client that stays inside the app**: it never changes
+  the routing of your Home Assistant host, of other apps or of Tailscale.
+
+It works with any standard SIP PBX (Asterisk, FreePBX, 3CX, FRITZ!Box, hosted
+PBX services and others).
+
+## Before you start
+
+You need from your PBX: the server address, an extension (username) and its
+password. If the PBX is reached over a VPN, you also need the OpenVPN (`.ovpn`)
+or WireGuard (`.conf`) file for this device.
+
+## Quick start
+
+1. Install the app and open its **Configuration** tab.
+2. Under **SIP account** enter the server, the extension and the password.
+3. Add at least one entry under **Contacts**. By default the app only calls,
+   and only answers, numbers in this list.
+4. Start the app and open the **Log** tab. You should see
+   `Registered with the PBX as extension ...`.
+5. In Home Assistant go to **Developer tools → Actions** and run:
+
+   ```yaml
+   action: hassio.app_stdin
+   data:
+     app: local_phone_bridge # pick "Phone Bridge" in the UI; the id differs per install
+     input:
+       command: call
+       target: dana # a contact name, or a number
+       tone: alert
+   ```
+
+   The phone rings, plays three beeps and the call ends.
+
+On Home Assistant versions that do not have `hassio.app_stdin` yet, use
+`hassio.addon_stdin` with `addon:` instead of `app:`.
+
+## Configuration
+
+### SIP account (`sip`)
+
+| Option | Meaning |
+| --- | --- |
+| `server` | PBX host name or IP address, optionally with `:port` (default 5060). |
+| `username` | The extension or SIP user name. |
+| `password` | The extension's password. |
+| `auth_username` | Only if the PBX uses a different name for authentication. |
+| `display_name` | Name shown to the people you call. Default "Home Assistant". |
+| `transport` | `udp` (default) or `tcp`. |
+| `register` | Register with the PBX (default on). Needed to receive calls. |
+| `register_interval` | Seconds between registration refreshes (default 300). |
+| `local_port`, `rtp_port` | Local SIP port (5060) and first audio port (10000). |
+| `public_address` | Address to announce to the PBX. Only for a PBX on your LAN that cannot handle NAT, see [Without a VPN](#without-a-vpn). |
+
+### VPN (`vpn`)
+
+| Option | Meaning |
+| --- | --- |
+| `type` | `none`, `openvpn` or `wireguard`. |
+| `config_file` | File name inside the app's configuration folder, for example `client.ovpn`. |
+| `routes` | Networks to send through the tunnel, for example `10.9.0.0/24`. Leave empty to use the `route` lines (OpenVPN) or `AllowedIPs` (WireGuard) written in your file. |
+| `username`, `password` | Only for an OpenVPN server that asks for a user name and password. |
+| `extra_args` | Extra OpenVPN command line options, for old servers (for example `--data-ciphers-fallback AES-256-CBC`). |
+
+Put the VPN file in the app's configuration folder. With the Samba or SSH apps
+it is the folder `addon_configs/<id>_phone_bridge/` (`local_phone_bridge` for a
+local install). Certificates can be inside the file or next to it.
+
+What the built-in VPN client guarantees:
+
+- The tunnel exists only inside this app's container. The host's routes, DNS,
+  other apps and other VPNs (Tailscale, WireGuard) are not touched.
+- **Only the networks you list are routed** through the tunnel. Routes and DNS
+  servers pushed by the VPN server are ignored, and a default route
+  (`0.0.0.0/0`, `redirect-gateway`) is always refused.
+- Commands inside the VPN file (`up`, `down`, `PostUp`, ...) are never run.
+- If the tunnel is down, traffic for the routed networks is dropped rather than
+  sent outside the tunnel, and the app does not talk SIP at all until the PBX
+  is reachable through the tunnel.
+
+Note: the PBX address in `sip.server` must be inside one of the routed
+networks. Use its IP address if its name only resolves inside the VPN.
+
+### Who may call and be called
+
+| Option | Meaning |
+| --- | --- |
+| `contacts` | List of `name` and `number`. Names can be used as call targets. |
+| `outgoing_calls` | `contacts` (default): only numbers in the list can be called. `any`: every number. `disabled`. |
+| `incoming_calls` | `contacts` (default): only callers in the list are answered. `any`: everyone. `disabled`. |
+| `pin` | Optional 4 to 12 digits. A caller must type the PIN and `#` before any code is passed on. Three wrong tries end the call. Recommended with `incoming_calls: any`. |
+| `block_entities` | Entity ids. While any of them is not `off`, no call is placed, incoming calls are not answered and a call in progress is ended. Use it for do-not-disturb, night mode or Shabbat and holidays (for example `binary_sensor.jewish_calendar_issur_melacha_in_effect`). If an entity cannot be read, calls are blocked. |
+| `max_calls_per_hour` | Safety limit for outgoing calls (default 6). |
+| `max_call_minutes` | A call is ended after this many minutes (default 15). |
+| `ring_timeout` | Seconds to wait for an answer (default 40). |
+| `idle_timeout` | An answered call with nothing playing and no key presses ends after this many seconds (default 30). |
+
+Numbers are compared without country or trunk prefix, so `0501234567` and
+`+972501234567` are the same contact. Short numbers (extensions) must match
+exactly.
+
+### Audio
+
+| Option | Meaning |
+| --- | --- |
+| `streams` | List of `name` and `url` (rtsp://, http://, https://, rtmp://). Commands refer to a stream by name, so camera passwords stay in the app options. |
+| `tts_engine` | Text-to-speech entity for spoken messages, for example `tts.google_translate_en_com`. |
+| `tts_language` | Language for the engine, for example `he`. |
+| `codecs` | Audio codecs in order of preference. Default `PCMU`, `PCMA`. |
+| `feedback_tones` | Play a ready tone when a call is answered and a short tone after each code (default on). |
+| `dtmf_timeout` | A code ends with `#`, or after this many seconds without a key (default 3). |
+
+Sound files go in the `sounds` folder inside the app's configuration folder.
+Any format ffmpeg can read works (wav, mp3, ogg, ...).
+
+For a camera in Frigate, use its go2rtc restream, for example
+`rtsp://ccab4aaf-frigate:8554/camera_name` (the host name is the Frigate app's
+id with `_` replaced by `-`).
+
+## Commands
+
+Send commands with the `hassio.app_stdin` action; `input` is the command.
+
+| Command | Fields | What it does |
+| --- | --- | --- |
+| `call` | `target`, then what to play (below), `keep_open` | Calls a contact or number. After playing, the call ends, unless `keep_open: true` (then it waits for key presses until `idle_timeout`). Without anything to play it sounds the `alert` tone twice. |
+| `say` | `message`, `language`, `tts_engine`, `repeat` | Speaks in the current call. |
+| `play` | `play` (file name) | Plays a sound file in the current call. |
+| `stream` | `stream` (name), `duration` | Connects a live stream to the current call. Without `duration` it stays until the call ends. |
+| `tone` | `tone`: `ready`, `ok`, `error`, `beep`, `alert` | Plays a signal tone. |
+| `steps` | `steps`: list | Plays several things in order (below). |
+| `stop` | | Stops what is playing; the call stays open. |
+| `hangup` | | Ends the call. |
+| `dtmf` | `digits` | Sends key presses to the other side (for door openers or phone menus). |
+| `status` | | Writes the current state to the log. |
+
+What to play can be given directly (`tone:`, `play:`, `say:`, `stream:`), or as
+a list of steps that run in order:
+
+```yaml
+action: hassio.app_stdin
+data:
+  app: local_phone_bridge
+  input:
+    command: call
+    target: "0501234567"
+    steps:
+      - tone: alert
+      - say: "Water leak in the kitchen"
+        repeat: 2
+      - stream: kitchen
+        duration: 60
+      - hangup: true
+```
+
+Step types: `tone`, `play`, `say` (with optional `language`, `tts_engine`,
+`repeat`), `stream` (with optional `duration` in seconds), `wait` (seconds) and
+`hangup`.
+
+## Events
+
+**`phone_bridge_call`** is fired when a call changes state.
+
+| Field | Values |
+| --- | --- |
+| `state` | `dialing`, `ringing`, `answered`, `ended` |
+| `direction` | `incoming`, `outgoing` |
+| `number`, `name` | The other side; `name` is the contact name or empty |
+| `call_id` | Same for all events of one call |
+| `reason` | Only for `ended`: `completed`, `remote_hangup`, `no_answer`, `busy`, `declined`, `cancelled`, `failed`, `blocked`, `not_allowed`, `not_registered`, `rate_limited`, `invalid`, `idle`, `max_duration`, `pin_failed`, `shutdown` |
+| `duration` | Only for `ended`: seconds since the call was answered |
+
+**`phone_bridge_dtmf`** is fired when the other side typed a code.
+
+| Field | Values |
+| --- | --- |
+| `code` | The digits typed before `#` (or before the pause) |
+| `direction`, `number`, `name`, `call_id` | As above |
+
+On the phone: type the digits and `#`. `*` clears what was typed.
+
+### Example: listen to a room by calling in
+
+```yaml
+automation:
+  - alias: "Phone: 1# plays the nursery"
+    triggers:
+      - trigger: event
+        event_type: phone_bridge_dtmf
+        event_data:
+          code: "1"
+    actions:
+      - action: hassio.app_stdin
+        data:
+          app: local_phone_bridge
+          input:
+            command: stream
+            stream: nursery
+```
+
+### Example: call me when something happens
+
+```yaml
+automation:
+  - alias: "Phone: call on smoke alarm"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.smoke
+        to: "on"
+    actions:
+      - action: hassio.app_stdin
+        data:
+          app: local_phone_bridge
+          input:
+            command: call
+            target: dana
+            steps:
+              - tone: alert
+              - say: "Smoke alarm at home"
+                repeat: 3
+```
+
+### Example: act only for a known caller
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: phone_bridge_dtmf
+    event_data:
+      code: "77"
+conditions:
+  - "{{ trigger.event.data.name in ['dana', 'alex'] }}"
+```
+
+## Status entities
+
+If Home Assistant has an MQTT broker (for example the Mosquitto app), a device
+"Phone Bridge" appears with: **Registered** (connected to the PBX), **Call**
+(`idle`, `dialing`, `ringing`, `in_call`, with the other side as attributes)
+and, with a VPN, **VPN**. Without MQTT everything else works the same.
+
+## Without a VPN
+
+The app runs on Home Assistant's internal app network, behind NAT. That is fine
+for a PBX on the internet or one that handles NAT (most do; in Asterisk:
+`rtp_symmetric`, `force_rport`, `rewrite_contact`). For a PBX on your LAN that
+sends audio only to the announced address:
+
+1. On the app's **Configuration** tab, under **Network**, enable the ports
+   `5060/udp`, `10000/udp` and `10001/udp`.
+2. Set `sip.public_address` to the LAN address of your Home Assistant host.
+
+## Security notes
+
+- The SIP password and VPN keys stay in the app options and the app's
+  configuration folder. They are part of Home Assistant backups, so encrypt
+  your backups.
+- SIP signalling and audio are not encrypted by this version (no TLS/SRTP).
+  Use it on a trusted network or through the VPN.
+- Caller numbers can be forged on the public phone network. For anything
+  sensitive, set a `pin`, and check the caller in your automation as well.
+- The app needs the `NET_ADMIN` permission and `/dev/net/tun` only for the
+  built-in VPN. It does not use the host network.
+
+## Limits of this version
+
+- One call at a time; a second caller hears busy.
+- Audio goes one way out of Home Assistant (messages and streams). Talking back
+  to a camera's speaker is planned.
+- No SIP over TLS and no SRTP yet.
+
+## Troubleshooting
+
+- **"Waiting for the VPN tunnel to the PBX"**: the tunnel is not up, or the PBX
+  address is not inside a routed network. Check `vpn.routes` and the lines
+  starting with `openvpn:` in the log. Set `log_level: debug` for full VPN and
+  SIP logs.
+- **"Not registered with the PBX (401/403 ...)"**: wrong user name or password.
+- **"(408 ...)" or no answer from the server**: wrong address, or a firewall.
+- **The phone rings but there is no sound**: with a PBX on your LAN, see
+  [Without a VPN](#without-a-vpn).
+- **A stream is silent**: check that the camera stream has an audio track and
+  that the URL works from another player.
+- **"Call ... not placed: calls are blocked by ..."**: one of the
+  `block_entities` is on or cannot be read.

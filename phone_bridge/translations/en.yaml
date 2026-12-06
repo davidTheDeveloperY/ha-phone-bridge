@@ -1,0 +1,129 @@
+configuration:
+  sip:
+    name: SIP account
+    description: The extension Home Assistant registers as on your PBX.
+    fields:
+      server:
+        name: Server
+        description: PBX host name or IP address, optionally with :port.
+      username:
+        name: Extension
+        description: The extension number or SIP user name.
+      password:
+        name: Password
+        description: The extension's SIP password.
+      auth_username:
+        name: Authentication name
+        description: Only if the PBX uses a different name for authentication.
+      display_name:
+        name: Display name
+        description: Name shown to the people you call.
+      transport:
+        name: Transport
+        description: UDP (most common) or TCP.
+      register:
+        name: Register
+        description: Register with the PBX. Needed to receive calls.
+      register_interval:
+        name: Registration interval
+        description: Seconds between registration refreshes.
+      local_port:
+        name: Local SIP port
+        description: Port the app listens on for SIP.
+      rtp_port:
+        name: First audio port
+        description: First local port used for call audio (RTP).
+      public_address:
+        name: Public address
+        description: >-
+          Address to announce to the PBX. Only needed without a VPN, for a PBX
+          on your LAN that cannot handle NAT.
+  vpn:
+    name: VPN
+    description: >-
+      Optional VPN client that runs only inside this app. It never changes the
+      routing of the Home Assistant host or of other apps.
+    fields:
+      type:
+        name: Type
+        description: none, OpenVPN or WireGuard.
+      config_file:
+        name: Configuration file
+        description: File name inside the app's configuration folder, for example client.ovpn.
+      routes:
+        name: Routed networks
+        description: >-
+          Networks sent through the tunnel, for example 10.9.0.0/24. Empty: use
+          the routes written in your VPN file. A default route is never accepted.
+      username:
+        name: User name
+        description: Only for an OpenVPN server that asks for a user name and password.
+      password:
+        name: Password
+        description: Only for an OpenVPN server that asks for a user name and password.
+      extra_args:
+        name: Extra OpenVPN options
+        description: Additional command line options, for old servers.
+  codecs:
+    name: Audio codecs
+    description: In order of preference. PCMU and PCMA work with nearly every PBX.
+  contacts:
+    name: Contacts
+    description: People and numbers the app knows. A name can be used as a call target.
+  outgoing_calls:
+    name: Outgoing calls
+    description: >-
+      contacts: only numbers in the contacts list can be called. any: every
+      number. disabled: no outgoing calls.
+  incoming_calls:
+    name: Incoming calls
+    description: >-
+      contacts: only callers in the contacts list are answered. any: everyone
+      (set a PIN). disabled: no incoming calls.
+  pin:
+    name: PIN
+    description: >-
+      Optional, 4 to 12 digits. A caller must type it, then #, before codes are
+      passed to Home Assistant.
+  block_entities:
+    name: Block entities
+    description: >-
+      While any of these entities is not "off", no calls are placed or
+      answered. For do-not-disturb, or Shabbat and holidays.
+  streams:
+    name: Audio streams
+    description: >-
+      Named live streams (rtsp://, http://, https://, rtmp://) that a call can
+      listen to, for example a camera from go2rtc or Frigate.
+  tts_engine:
+    name: Text-to-speech engine
+    description: TTS entity for spoken messages, for example tts.google_translate_en_com.
+  tts_language:
+    name: Text-to-speech language
+    description: Language code for the engine, for example he. Empty uses the engine's default.
+  max_calls_per_hour:
+    name: Calls per hour
+    description: Safety limit for outgoing calls.
+  max_call_minutes:
+    name: Maximum call length
+    description: A call is ended after this many minutes.
+  ring_timeout:
+    name: Ring time
+    description: Seconds to wait for an answer.
+  idle_timeout:
+    name: Idle time
+    description: An answered call with nothing playing and no key presses ends after this many seconds.
+  dtmf_timeout:
+    name: Code pause
+    description: A typed code ends with #, or after this many seconds without a key.
+  feedback_tones:
+    name: Feedback tones
+    description: Play a ready tone on answer and a short tone after each code.
+  log_level:
+    name: Log level
+    description: Use debug to see full SIP and VPN logs.
+network:
+  5060/udp: SIP over UDP. Only needed without a VPN, for a PBX that cannot handle NAT.
+  5060/tcp: SIP over TCP. Only needed without a VPN, for a PBX that cannot handle NAT.
+  10000/udp: Call audio (RTP). Only needed without a VPN, for a PBX that cannot handle NAT.
+  10001/udp: Call audio control (RTCP). Only needed without a VPN, for a PBX that cannot handle NAT.

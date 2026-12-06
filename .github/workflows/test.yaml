@@ -1,0 +1,35 @@
+name: End-to-end tests
+
+# Builds the app image and runs it against a test PBX (Asterisk with OpenVPN
+# and WireGuard), a mock Home Assistant API, MQTT and go2rtc.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "phone_bridge/**"
+      - "tests/**"
+      - ".github/workflows/test.yaml"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Calls, DTMF, streams and VPN against Asterisk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Load the tunnel kernel modules
+        run: sudo modprobe tun wireguard || true
+
+      - name: Run the end-to-end tests
+        run: python3 tests/run_tests.py

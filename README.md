@@ -66,7 +66,7 @@ app the way Home Assistant does. Nothing outside Docker is touched.
 
 [GPL-3.0-or-later](LICENSE). The app builds on [PJSIP](https://www.pjsip.org/)
 (GPL), [OpenVPN](https://openvpn.net/), [WireGuard](https://www.wireguard.com/)
-and [FFmpeg](https://ffmpeg.org/). The icon uses the "phone-in-talk" glyph from
+and [FFmpeg](https://ffmpeg.org/). The icon uses the "phone" glyph from
 [Material Design Icons](https://pictogrammers.com/library/mdi/) (Apache License 2.0).
 
 [aarch64-shield]: https://img.shields.io/badge/aarch64-yes-green.svg

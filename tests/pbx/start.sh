@@ -66,4 +66,5 @@ AllowedIPs = 0.0.0.0/0, 10.8.0.0/24
 PersistentKeepalive = 15
 CONF
 chmod 644 /shared/vpn/*
+umask 022  # recordings must be readable by the test runner
 exec asterisk -f

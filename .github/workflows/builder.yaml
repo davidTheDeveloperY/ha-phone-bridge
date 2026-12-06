@@ -37,8 +37,8 @@ jobs:
       build_matrix: ${{ steps.matrix.outputs.matrix }}
       image_name: ${{ env.IMAGE_NAME }}
       registry_prefix: ${{ steps.normalize.outputs.registry_prefix }}
-      version: ${{ steps.info.outputs.version }}
-      name: ${{ steps.info.outputs.name }}
+      version: ${{ steps.normalize.outputs.version }}
+      name: ${{ steps.normalize.outputs.name }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7.0.1
@@ -49,11 +49,21 @@ jobs:
         with:
           path: "./${{ env.APP }}"
 
-      - name: Registry prefix (lower case owner)
+      - name: Normalize app information
         id: normalize
         env:
           OWNER: ${{ github.repository_owner }}
-        run: echo "registry_prefix=ghcr.io/${OWNER,,}" >> "$GITHUB_OUTPUT"
+          VERSION: ${{ steps.info.outputs.version }}
+          NAME: ${{ steps.info.outputs.name }}
+        run: |
+          # The registry wants a lower-case owner; the info helper returns
+          # values with their YAML quotes.
+          strip() { local value="$1"; value="${value%\"}"; value="${value#\"}"; printf '%s' "$value"; }
+          {
+            echo "registry_prefix=ghcr.io/${OWNER,,}"
+            echo "version=$(strip "$VERSION")"
+            echo "name=$(strip "$NAME")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Prepare build matrix
         id: matrix

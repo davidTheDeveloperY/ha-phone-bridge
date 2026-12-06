@@ -7,9 +7,9 @@ description: >-
   calls, react to keypad codes, play messages and listen to a camera's live
   audio. Optional built-in OpenVPN or WireGuard client that stays inside the app.
 url: https://github.com/davidTheDeveloperY/ha-phone-bridge
-# Pre-built images are published by .github/workflows/builder.yaml. While the
-# line below is commented out, the app is built on your machine at install time.
-# image: ghcr.io/davidthedevelopery/phone-bridge
+# Pre-built multi-arch image, published by .github/workflows/builder.yaml.
+# For development, comment this line out to build on your own machine instead.
+image: ghcr.io/davidthedevelopery/phone-bridge
 arch:
   - aarch64
   - amd64

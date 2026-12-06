@@ -169,6 +169,8 @@ class App:
         (self.dir / "config" / "sounds").mkdir(parents=True)
         (self.dir / "data" / "options.json").write_text(json.dumps(options))
         write_tone(self.dir / "config" / "sounds" / "test440.wav", 440, 2.0)
+        write_tone(self.dir / "config" / "sounds" / "pin520.wav", 520, 2.0)
+        write_tone(self.dir / "config" / "sounds" / "menu700.wav", 700, 6.0)
         for name, source in (config_files or {}).items():
             shutil.copy(source, self.dir / "config" / name)
         sh("docker", "rm", "-f", APP_NAME, check=False)
@@ -462,7 +464,12 @@ def group_openvpn() -> None:
     print("\n== OpenVPN: tunnel only for the PBX, PIN ==")
     set_block("off")
     app = App(
-        base_options(sip={"server": "10.9.0.1"}, vpn={"type": "openvpn", "config_file": "client.ovpn"}, pin="4321"),
+        base_options(
+            sip={"server": "10.9.0.1"},
+            vpn={"type": "openvpn", "config_file": "client.ovpn"},
+            pin="4321",
+            prompts={"pin": "pin520.wav", "menu": "menu700.wav"},
+        ),
         {"client.ovpn": SHARED / "vpn" / "client.ovpn"},
     )
     try:
@@ -501,13 +508,20 @@ def group_openvpn() -> None:
         )
         # PIN: right, then a code
         time.sleep(2)
-        start = len(events())
+        start, known = len(events()), all_recordings()
         incoming("0501234567", "4321#ww7#", 8)
         code = wait_event(start, 25, event_type="phone_bridge_dtmf")
         check("PIN: after the PIN, codes are forwarded", bool(code) and code.get("code") == "7", str(code))
         codes = [e["data"]["code"] for e in events()[start:] if e["event_type"] == "phone_bridge_dtmf"]
         check("PIN: the PIN itself is never sent as an event", "4321" not in codes, str(codes))
+        check("PIN: 'authenticated' event after the correct PIN",
+              wait_event(start, 1, event_type="phone_bridge_call", state="authenticated") is not None)  # fmt: skip
         wait_event(start, 20, state="ended")
+        time.sleep(1.0)
+        rec = recordings("in", known)
+        tones = tone_seconds(rec[-1], [520, 700]) if rec else {}
+        check("prompts: caller heard the PIN prompt, then the menu until a key was pressed",
+              tones.get(520, 0) >= 1.5 and 0.5 <= tones.get(700, 0) <= 3.0, str(tones))  # fmt: skip
 
         took = app.stop()
         time.sleep(1)

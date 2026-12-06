@@ -83,6 +83,14 @@ class Options(unittest.TestCase):
             with self.assertRaises(ConfigError, msg=str(bad)):
                 cfg(**bad)
 
+    def test_prompts(self):
+        c = cfg(prompts={"pin": "pin.wav", "menu": "menu.wav"})
+        self.assertEqual((c.prompts.pin, c.prompts.menu, c.prompts.wrong_pin), ("pin.wav", "menu.wav", ""))
+        self.assertEqual(cfg().prompts.menu, "")
+        for bad in ({"pin": "../x.wav"}, {"pin": "/etc/passwd"}, {"hello": "x.wav"}):
+            with self.assertRaises(ConfigError, msg=str(bad)):
+                cfg(prompts=bad)
+
     def test_call_targets(self):
         c = cfg(contacts=[{"name": "Dana", "number": "050-123-4567"}])
         self.assertEqual(c.resolve_target("dana"), ("0501234567", "Dana"))

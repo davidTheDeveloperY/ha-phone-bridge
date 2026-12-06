@@ -95,6 +95,23 @@ configuration:
     description: >-
       זרמים חיים עם שם (rtsp://‏, http://‏, https://‏, rtmp://) שאפשר להאזין
       להם בשיחה, לדוגמה מצלמה מ-go2rtc או מ-Frigate.
+  prompts:
+    name: הודעות מדוברות למתקשרים
+    description: >-
+      קובצי שמע אופציונליים מתיקיית הצלילים של האפליקציה, שמושמעים למי
+      שמתקשר פנימה. בלי קובץ מושמע צליל קצר. ההודעה נעצרת כשהמתקשר מקיש.
+    fields:
+      pin:
+        name: בקשת קוד PIN
+        description: מושמעת כשהשיחה נענית ונדרש קוד PIN.
+      menu:
+        name: תפריט
+        description: >-
+          מסבירה למתקשר אילו קודים קיימים. מושמעת אחרי קוד PIN נכון, או מיד
+          במענה אם לא הוגדר קוד PIN.
+      wrong_pin:
+        name: קוד PIN שגוי
+        description: מושמעת אחרי קוד PIN שגוי.
   tts_engine:
     name: מנוע דיבור
     description: ישות TTS להקראת הודעות, לדוגמה tts.google_translate_en_com.

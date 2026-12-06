@@ -120,7 +120,8 @@ exactly.
 | `tts_engine` | Text-to-speech entity for spoken messages, for example `tts.google_translate_en_com`. |
 | `tts_language` | Language for the engine, for example `he`. |
 | `codecs` | Audio codecs in order of preference. Default `PCMU`, `PCMA`. |
-| `feedback_tones` | Play a ready tone when a call is answered and a short tone after each code (default on). |
+| `prompts` | Optional sound files for people who call in: `pin` (asks for the PIN when the call is answered), `menu` (lists your codes; played after the correct PIN, or on answer when no PIN is set) and `wrong_pin`. A prompt stops when the caller presses a key. |
+| `feedback_tones` | Play a ready tone when a call is answered and a short tone after each code (default on). Used where no prompt file is set. |
 | `dtmf_timeout` | A code ends with `#`, or after this many seconds without a key (default 3). |
 
 Sound files go in the `sounds` folder inside the app's configuration folder.
@@ -202,7 +203,7 @@ optional).
 
 | Field | Values |
 | --- | --- |
-| `state` | `dialing`, `ringing`, `answered`, `ended` |
+| `state` | `dialing`, `ringing`, `answered`, `authenticated` (a caller entered the correct PIN), `ended` |
 | `direction` | `incoming`, `outgoing` |
 | `number`, `name` | The other side; `name` is the contact name or empty |
 | `call_id` | Same for all events of one call |

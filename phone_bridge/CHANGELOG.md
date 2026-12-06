@@ -4,6 +4,17 @@ All notable changes to this app are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the app uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.0
+
+### Added
+
+- `prompts` option: optional sound files for people who call in. `pin` asks for
+  the PIN, `menu` lists the codes (played after the correct PIN, or on answer
+  when no PIN is set) and `wrong_pin` follows a wrong PIN. A prompt stops as
+  soon as the caller presses a key. Without files the tones are used as before.
+- `phone_bridge_call` event with state `authenticated` when a caller has
+  entered the correct PIN.
+
 ## 0.2.0
 
 ### Added

@@ -1,6 +1,6 @@
 """Phone Bridge: makes Home Assistant a SIP extension of a PBX."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # Name of the VPN network interface created inside the app container.
 VPN_DEV = "pbvpn0"

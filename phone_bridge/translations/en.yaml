@@ -95,6 +95,24 @@ configuration:
     description: >-
       Named live streams (rtsp://, http://, https://, rtmp://) that a call can
       listen to, for example a camera from go2rtc or Frigate.
+  prompts:
+    name: Spoken prompts for callers
+    description: >-
+      Optional sound files from the app's sounds folder, played to someone who
+      calls in. Without a file a short tone is played. A prompt stops when the
+      caller presses a key.
+    fields:
+      pin:
+        name: PIN prompt
+        description: Played when the call is answered and a PIN is required.
+      menu:
+        name: Menu
+        description: >-
+          Tells the caller which codes exist. Played after the correct PIN, or
+          when the call is answered if no PIN is set.
+      wrong_pin:
+        name: Wrong PIN
+        description: Played after a wrong PIN.
   tts_engine:
     name: Text-to-speech engine
     description: TTS entity for spoken messages, for example tts.google_translate_en_com.

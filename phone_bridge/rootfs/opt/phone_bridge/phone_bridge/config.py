@@ -24,6 +24,7 @@ POLICIES = ("contacts", "any", "disabled")
 _DIALABLE = re.compile(r"^\+?[0-9*#]{1,32}$")
 _ENTITY_ID = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+_SOUND_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,63}$")
 
 
 class ConfigError(ValueError):
@@ -71,6 +72,15 @@ class Contact:
 class Stream:
     name: str
     url: str
+
+
+@dataclass(frozen=True)
+class Prompts:
+    """Optional sound files (in the sounds folder) for incoming calls."""
+
+    pin: str = ""  # asks for the PIN
+    menu: str = ""  # tells the caller which codes exist
+    wrong_pin: str = ""  # after a wrong PIN
 
 
 @dataclass(frozen=True)
@@ -133,6 +143,7 @@ class Config:
     pin: str = ""
     block_entities: tuple[str, ...] = ()
     streams: tuple[Stream, ...] = ()
+    prompts: Prompts = field(default_factory=Prompts)
     tts_engine: str = ""
     tts_language: str = ""
     max_calls_per_hour: int = 6
@@ -283,6 +294,14 @@ def parse(raw: dict) -> Config:
             raise ConfigError(f"streams: '{name}' needs an rtsp://, http(s):// or rtmp:// URL")
         streams.append(Stream(name, url))
 
+    prompts_raw = raw.get("prompts") or {}
+    for key, value in prompts_raw.items():
+        if key not in ("pin", "menu", "wrong_pin"):
+            raise ConfigError(f"prompts: unknown prompt '{key}'")
+        if value and not _SOUND_FILE.match(str(value)):
+            raise ConfigError(f"prompts.{key}: give the name of a file in the sounds folder, without a path")
+    prompts = Prompts(**{key: str(value or "") for key, value in prompts_raw.items()})
+
     for key in ("outgoing_calls", "incoming_calls"):
         if str(raw.get(key, "contacts")) not in POLICIES:
             raise ConfigError(f"{key} must be one of: {', '.join(POLICIES)}")
@@ -306,6 +325,7 @@ def parse(raw: dict) -> Config:
         pin=pin,
         block_entities=block_entities,
         streams=tuple(streams),
+        prompts=prompts,
         tts_engine=str(raw.get("tts_engine") or "").strip(),
         tts_language=str(raw.get("tts_language") or "").strip(),
         max_calls_per_hour=_int(raw, "max_calls_per_hour", 6, 1, 120),

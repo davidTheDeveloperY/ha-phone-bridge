@@ -100,6 +100,31 @@ class PlayStep(Step):
         return True
 
 
+class PromptStep(Step):
+    """A built-in prompt of an incoming call: the sound file named in the options,
+    or a tone when none is set. It stops as soon as the caller presses a key."""
+
+    interruptible = True
+
+    def __init__(self, file: str, tone: str):
+        self.file, self.tone = file, tone
+        self.label = f"prompt {file or tone}"
+        self._source: Source | None = None
+
+    def start(self, bridge: Bridge) -> None:
+        if self.file:
+            try:
+                self._source = bridge.make_source(str(sound_path(self.file)), False, self.label)
+            except CommandError:
+                _LOG.warning("Prompt file '%s' is not in the sounds folder; playing a tone instead", self.file)
+        if self._source is None:
+            self._source = ToneSource(self.tone)
+        bridge.player.play(self._source)
+
+    def done(self, bridge: Bridge, now: float) -> bool:
+        return self._source is None or self._source.finished
+
+
 class SayStep(Step):
     def __init__(self, message: str, engine: str, language: str, repeat: int = 1):
         message = str(message or "").strip()
@@ -814,8 +839,11 @@ class Bridge:
         elif state == "answered":
             session.state = "active"
             session.answered = session.last_activity = session.last_block_check = now
-            if session.direction == "incoming" and not session.steps and self.cfg.feedback_tones:
-                session.steps.append(ToneStep("ready"))
+            if session.direction == "incoming" and not session.steps:
+                if session.authenticated:
+                    self._prompt(session, self.cfg.prompts.menu, "ready")
+                else:
+                    self._prompt(session, self.cfg.prompts.pin, "ready")
             _LOG.info("Call with %s answered", session.who)
             self._call_event(session, "answered")
             self._publish()
@@ -842,6 +870,9 @@ class Bridge:
         if session.capture is not None:
             session.capture.digit(self, digit, now)
             return
+        if getattr(session.step, "interruptible", False):
+            self.player.stop()  # the caller already knows what to press
+            session.step = None
         if digit == "#":
             if session.digits:
                 self._code_entered(session)
@@ -850,6 +881,14 @@ class Bridge:
         elif digit.isalnum():
             session.digits = (session.digits + digit)[-32:]
             session.last_digit = now
+
+    def _prompt(self, session: Session, file: str, tone: str) -> None:
+        """Play one of the call's own prompts now, instead of whatever is playing."""
+        if not file and not self.cfg.feedback_tones:
+            return
+        self.player.stop()
+        session.step = None
+        session.steps = deque([PromptStep(file, tone)])
 
     def _feedback(self, session: Session, tone: str) -> None:
         """Play a short tone, unless something else is playing."""
@@ -862,14 +901,15 @@ class Bridge:
             if hmac.compare_digest(code.encode(), self.cfg.pin.encode()):
                 session.authenticated = True
                 _LOG.info("Caller %s entered the PIN", session.who)
-                self._feedback(session, "ok")
+                self._prompt(session, self.cfg.prompts.menu, "ok")
+                self._call_event(session, "authenticated")
                 return
             session.pin_failures += 1
             _LOG.warning("Wrong PIN from %s (%d of %d)", session.who, session.pin_failures, MAX_PIN_FAILURES)
             if session.pin_failures >= MAX_PIN_FAILURES:
                 self.end_call("pin_failed")
             else:
-                self._feedback(session, "error")
+                self._prompt(session, self.cfg.prompts.wrong_pin, "error")
             return
         _LOG.info("Code %s from %s", code, session.who)
         self._feedback(session, "ok")

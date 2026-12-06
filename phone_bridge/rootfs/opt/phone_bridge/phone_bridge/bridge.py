@@ -14,7 +14,7 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from collections.abc import Callable
 
@@ -27,6 +27,11 @@ _LOG = logging.getLogger("phone_bridge")
 
 EVENT_CALL = "phone_bridge_call"
 EVENT_DTMF = "phone_bridge_dtmf"
+EVENT_PIN = "phone_bridge_pin"
+
+# While a PIN is being typed (to authenticate, or to set a new one) a pause this
+# long ends the entry, even when dtmf_timeout is shorter.
+PIN_ENTRY_PAUSE = 4
 
 MAX_PIN_FAILURES = 3
 STREAM_RETRIES = 5
@@ -67,11 +72,17 @@ class ToneStep(Step):
         return self._source is None or self._source.finished
 
 
+def sound_path(file: str, sounds_dir: Path = SOUNDS_DIR) -> Path:
+    """Path of a file in the app's sounds folder; nothing outside it is allowed."""
+    path = (sounds_dir / str(file)).resolve()
+    if sounds_dir.resolve() not in path.parents or not path.is_file():
+        raise CommandError(f"sound file '{file}' not found in the app's sounds folder")
+    return path
+
+
 class PlayStep(Step):
     def __init__(self, file: str, sounds_dir: Path = SOUNDS_DIR):
-        path = (sounds_dir / str(file)).resolve()
-        if sounds_dir.resolve() not in path.parents or not path.is_file():
-            raise CommandError(f"sound file '{file}' not found in the app's sounds folder")
+        path = sound_path(file, sounds_dir)
         self.path = path
         self.label = f"play {path.name}"
         self._source: Source | None = None
@@ -207,6 +218,161 @@ class HangupStep(Step):
         return True
 
 
+class SetPinStep(Step):
+    """Lets the person on the call choose the PIN on the keypad.
+
+    The PIN is typed twice. Its digits are never logged and never sent to Home
+    Assistant as an event; the only place they go is the app's own options
+    (through the Supervisor). Prompts are optional sound files; without them
+    short tones are used.
+    """
+
+    label = "set pin"
+    PROMPTS = {"enter": "ready", "again": "beep", "saved": "ok", "mismatch": "error", "invalid": "error"}
+    MAX_ATTEMPTS = 3
+    WAIT_FOR_INPUT = 45
+
+    def __init__(self, cfg: Config, prompts: object = None, sounds_dir: Path = SOUNDS_DIR):
+        prompts = prompts if isinstance(prompts, dict) else {}
+        unknown = set(prompts) - set(self.PROMPTS)
+        if unknown:
+            raise CommandError(f"set_pin: unknown prompt {sorted(unknown)} (use {', '.join(self.PROMPTS)})")
+        self._files = {key: sound_path(str(file), sounds_dir) for key, file in prompts.items()}
+        self._pause = max(cfg.dtmf_timeout, PIN_ENTRY_PAUSE)
+        self._phase = "enter"  # enter | again | saving | closing
+        self._buffer = ""
+        self._first = ""
+        self._pin = ""
+        self._attempts = 0
+        self._last_input = 0.0
+        self._phase_started = 0.0
+        self._saved: bool | None = None
+        self._session: Session | None = None
+        self.result = ""
+
+    # -- helpers ---------------------------------------------------------
+
+    def _prompt(self, bridge: Bridge, key: str) -> None:
+        if key in self._files:
+            bridge.player.play(bridge.make_source(str(self._files[key]), False, f"pin prompt {key}"))
+        else:
+            bridge.player.play(ToneSource(self.PROMPTS[key]))
+        self._phase_started = bridge.clock()
+
+    def _finish(self, bridge: Bridge, result: str) -> None:
+        self.result = result
+        self._buffer = self._first = self._pin = ""
+        self._phase = "closing"
+        session = self._session
+        if result == "saved":
+            self._prompt(bridge, "saved")
+            _LOG.info("New PIN saved (set on the phone by %s)", session.who if session else "?")
+        else:
+            bridge.player.play(ToneSource("error"))
+            _LOG.warning("PIN was not changed: %s", result)
+        if session is not None:
+            bridge.pin_event(session, result)
+
+    def abort(self, bridge: Bridge) -> None:
+        """The call ended or another command took over before the PIN was saved."""
+        if self._phase != "closing" and self._session is not None:
+            self._buffer = self._first = self._pin = ""
+            self._phase = "closing"
+            self.result = "aborted"
+            _LOG.info("PIN setup stopped before it finished")
+            bridge.pin_event(self._session, "aborted")
+        if self._session is not None:
+            self._session.capture = None
+
+    def _entry_done(self, bridge: Bridge) -> None:
+        entry, self._buffer = self._buffer, ""
+        if self._phase == "enter":
+            if not (entry.isdigit() and 4 <= len(entry) <= 12):
+                self._retry(bridge, "invalid")
+                return
+            self._first = entry
+            self._phase = "again"
+            self._prompt(bridge, "again")
+        elif self._phase == "again":
+            if not hmac.compare_digest(entry.encode(), self._first.encode()):
+                self._first = ""
+                self._retry(bridge, "mismatch")
+                return
+            self._first, self._pin = "", entry
+            self._phase = "saving"
+            pin = entry
+
+            def save() -> None:
+                try:
+                    bridge.ha.save_app_option("pin", pin)
+                    ok = True
+                except HaError as err:
+                    _LOG.warning("Could not save the new PIN: %s", err)
+                    ok = False
+                bridge.run_soon(lambda: setattr(self, "_saved", ok))
+
+            bridge.background(save)
+
+    def _retry(self, bridge: Bridge, prompt: str) -> None:
+        self._attempts += 1
+        if self._attempts >= self.MAX_ATTEMPTS:
+            self._finish(bridge, "failed")
+            return
+        self._phase = "enter"
+        self._prompt(bridge, prompt)
+
+    # -- step interface --------------------------------------------------
+
+    def start(self, bridge: Bridge) -> None:
+        self._session = bridge.session
+        if self._session is None:
+            return
+        self._session.capture = self
+        self._session.digits = ""
+        _LOG.info("PIN setup started on the call with %s", self._session.who)
+        self._prompt(bridge, "enter")
+
+    def digit(self, bridge: Bridge, digit: str, now: float) -> None:
+        """A key pressed while this step owns the keypad. Never logged."""
+        if self._phase not in ("enter", "again"):
+            return
+        if digit == "#":
+            if self._buffer:
+                self._entry_done(bridge)
+        elif digit == "*":
+            self._buffer = ""
+        elif digit.isdigit():
+            if not self._buffer:
+                bridge.player.stop()  # typing may start while the prompt still plays
+            self._buffer = (self._buffer + digit)[:16]
+            self._last_input = now
+
+    def done(self, bridge: Bridge, now: float) -> bool:
+        if self._session is None:
+            return True
+        if self._phase in ("enter", "again"):
+            if self._buffer:
+                if now - self._last_input >= self._pause:
+                    self._entry_done(bridge)
+            elif now - self._phase_started > self.WAIT_FOR_INPUT:
+                self._finish(bridge, "timeout")
+            return False
+        if self._phase == "saving":
+            if self._saved is None:
+                return False
+            if self._saved:
+                bridge.cfg = replace(bridge.cfg, pin=self._pin)
+                self._finish(bridge, "saved")
+            else:
+                self._finish(bridge, "failed")
+            return False
+        source = bridge.player.source
+        if source is not None and not source.finished:
+            return False
+        self._session.capture = None
+        return True
+
+
 def parse_steps(cfg: Config, command: dict) -> list[Step]:
     """Build the list of steps a command asks for."""
     raw_steps = command.get("steps")
@@ -252,8 +418,10 @@ def parse_steps(cfg: Config, command: dict) -> list[Step]:
                 steps.append(WaitStep(float(raw["wait"])))
             elif "hangup" in raw:
                 steps.append(HangupStep())
+            elif "set_pin" in raw:
+                steps.append(SetPinStep(cfg, raw["set_pin"]))
             else:
-                raise CommandError(f"unknown step {sorted(raw)} (use tone, play, say, stream, wait or hangup)")
+                raise CommandError(f"unknown step {sorted(raw)} (use tone, play, say, stream, wait, set_pin or hangup)")
         except (TypeError, ValueError) as err:
             if isinstance(err, CommandError):
                 raise
@@ -284,6 +452,7 @@ class Session:
     last_activity: float = 0.0
     last_block_check: float = 0.0
     end_reason: str = ""
+    capture: SetPinStep | None = None  # a step that owns the keypad right now
 
     @property
     def who(self) -> str:
@@ -365,6 +534,14 @@ class Bridge:
         data.update(extra)
         self._event(EVENT_CALL, data)
 
+    def pin_event(self, session: Session, result: str) -> None:
+        """Tell Home Assistant how a PIN setup ended. Never carries the PIN."""
+        self._event(
+            EVENT_PIN,
+            {"result": result, "direction": session.direction, "number": session.number,
+             "name": session.name, "call_id": session.id},
+        )  # fmt: skip
+
     def _refuse(self, target: str, name: str, reason: str, message: str) -> None:
         """An outgoing call that never started."""
         _LOG.warning("Call to %s not placed: %s", name or mask_number(target), message)
@@ -398,7 +575,8 @@ class Bridge:
             _LOG.info("Call with %s reached the %d minute limit", session.who, self.cfg.max_call_minutes)
             self.end_call("max_duration")
             return
-        if session.digits and now - session.last_digit >= self.cfg.dtmf_timeout:
+        pause = self.cfg.dtmf_timeout if session.authenticated else max(self.cfg.dtmf_timeout, PIN_ENTRY_PAUSE)
+        if session.capture is None and session.digits and now - session.last_digit >= pause:
             self._code_entered(session)
         if self.cfg.block_entities and now - session.last_block_check > BLOCK_RECHECK_SECONDS:
             session.last_block_check = now
@@ -443,6 +621,8 @@ class Bridge:
             return
         if not session.end_reason:
             session.end_reason = reason
+        if session.capture is not None:
+            session.capture.abort(self)
         self.player.stop()
         session.steps.clear()
         session.step = None
@@ -496,6 +676,8 @@ class Bridge:
 
     def _set_steps(self, steps: list[Step], hangup_when_done: bool) -> None:
         session = self._require_active()
+        if session.capture is not None:
+            session.capture.abort(self)
         self.player.stop()
         session.step = None
         session.steps = deque(steps)
@@ -638,6 +820,8 @@ class Bridge:
             self._call_event(session, "answered")
             self._publish()
         elif state == "ended":
+            if session.capture is not None:
+                session.capture.abort(self)
             self.player.stop()
             self.session = None
             duration = round(now - session.answered) if session.answered else 0
@@ -655,6 +839,9 @@ class Bridge:
             return
         now = self.clock()
         session.last_activity = now
+        if session.capture is not None:
+            session.capture.digit(self, digit, now)
+            return
         if digit == "#":
             if session.digits:
                 self._code_entered(session)

@@ -196,5 +196,104 @@ class Steps(unittest.TestCase):
                 bridge.parse_steps(c, bad)
 
 
+class FakeHa:
+    def __init__(self, fail=False):
+        self.saved, self.fail = [], fail
+
+    def save_app_option(self, key, value):
+        if self.fail:
+            raise bridge.HaError("no supervisor")
+        self.saved.append((key, value))
+
+
+class FakeBridge:
+    """Just enough of Bridge for a step to run against."""
+
+    def __init__(self, fail=False):
+        self.cfg = cfg()
+        self.now = 100.0
+        self.player = audio.Player()
+        self.ha = FakeHa(fail)
+        self.events = []
+        self.session = bridge.Session("outgoing", "0501234567", "dana", object(), created=0.0, state="active")
+
+    def clock(self):
+        return self.now
+
+    def make_source(self, source, live, label):
+        return audio.ToneSource("beep")
+
+    def background(self, fn):
+        fn()
+
+    def run_soon(self, fn):
+        fn()
+
+    def pin_event(self, session, result):
+        self.events.append(result)
+
+
+class SetPin(unittest.TestCase):
+    def run_step(self, entries, fail=False):
+        fake = FakeBridge(fail)
+        step = bridge.SetPinStep(fake.cfg)
+        step.start(fake)
+        for entry in entries:
+            for digit in entry:
+                fake.now += 0.3
+                step.digit(fake, digit, fake.now)
+            fake.now += 0.3
+            step.done(fake, fake.now)
+        for _ in range(200):  # let the closing tone play out
+            fake.now += 0.02
+            fake.player.pull()
+            if step.done(fake, fake.now):
+                break
+        return fake, step
+
+    def test_saved_when_typed_twice(self):
+        fake, step = self.run_step(["2468#", "2468#"])
+        self.assertEqual((step.result, fake.ha.saved, fake.cfg.pin), ("saved", [("pin", "2468")], "2468"))
+        self.assertEqual(fake.events, ["saved"])
+        self.assertIsNone(fake.session.capture)
+
+    def test_mismatch_then_success(self):
+        fake, step = self.run_step(["2468#", "1111#", "135790#", "135790#"])
+        self.assertEqual((step.result, fake.cfg.pin), ("saved", "135790"))
+
+    def test_too_short_three_times_fails(self):
+        fake, step = self.run_step(["12#", "1#", "123#"])
+        self.assertEqual((step.result, fake.ha.saved, fake.cfg.pin), ("failed", [], ""))
+
+    def test_not_saved_when_the_supervisor_refuses(self):
+        fake, step = self.run_step(["2468#", "2468#"], fail=True)
+        self.assertEqual((step.result, fake.cfg.pin), ("failed", ""))
+
+    def test_pause_ends_an_entry_without_hash(self):
+        fake = FakeBridge()
+        step = bridge.SetPinStep(fake.cfg)
+        step.start(fake)
+        for entry in ("2468", "2468"):
+            for digit in entry:
+                fake.now += 0.5
+                step.digit(fake, digit, fake.now)
+            fake.now += bridge.PIN_ENTRY_PAUSE + 0.1
+            step.done(fake, fake.now)
+        step.done(fake, fake.now)
+        self.assertEqual(fake.ha.saved, [("pin", "2468")])
+
+    def test_abort_reports_and_releases_the_keypad(self):
+        fake = FakeBridge()
+        step = bridge.SetPinStep(fake.cfg)
+        step.start(fake)
+        step.digit(fake, "2", fake.now)
+        step.abort(fake)
+        self.assertEqual((fake.events, fake.session.capture, fake.ha.saved), (["aborted"], None, []))
+
+    def test_unknown_prompt_refused(self):
+        with self.assertRaises(bridge.CommandError):
+            bridge.SetPinStep(cfg(), {"hello": "x.wav"})
+
+
 if __name__ == "__main__":
     unittest.main()

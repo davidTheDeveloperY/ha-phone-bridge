@@ -101,6 +101,17 @@ class HomeAssistant:
 
     # -- Supervisor ------------------------------------------------------
 
+    def save_app_option(self, key: str, value: object, options_path: Path | None = None) -> None:
+        """Change one of this app's own options (kept by the Supervisor)."""
+        from .config import OPTIONS_PATH
+
+        try:
+            options = json.loads((options_path or OPTIONS_PATH).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            raise HaError(f"cannot read the current options: {err}") from err
+        options[key] = value
+        self._request("POST", "/addons/self/options", {"options": options})
+
     def mqtt_service(self) -> dict | None:
         """Broker details from the Supervisor, or None when MQTT is not available."""
         try:

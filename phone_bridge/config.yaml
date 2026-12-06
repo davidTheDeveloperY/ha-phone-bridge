@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/apps/configuration
 name: Phone Bridge
-version: "0.1.0"
+version: "0.2.0"
 slug: phone_bridge
 description: >-
   Makes Home Assistant a SIP extension of your PBX: place and receive phone

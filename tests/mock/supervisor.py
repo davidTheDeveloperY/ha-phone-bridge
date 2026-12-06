@@ -10,7 +10,7 @@ import struct
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"states": {}, "events": [], "tts": [], "mqtt": False}
+STATE = {"states": {}, "events": [], "tts": [], "mqtt": False, "app_options": None}
 
 
 def tone_wav(freq=600, seconds=2.0, rate=22050):
@@ -89,6 +89,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/core/api/events/"):
             STATE["events"].append({"event_type": self.path.rsplit("/", 1)[1], "data": body})
             self._send(200, {"message": "Event fired."})
+        elif self.path == "/addons/self/options":
+            STATE["app_options"] = body.get("options")
+            self._send(200, {"result": "ok", "data": {}})
         elif self.path == "/core/api/tts_get_url":
             STATE["tts"].append(body)
             self._send(200, {"url": "http://ha.invalid/api/tts_proxy/test.wav", "path": "/api/tts_proxy/test.wav"})

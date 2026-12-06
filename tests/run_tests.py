@@ -225,6 +225,7 @@ def base_options(**overrides) -> dict:
             {"name": "busy", "number": "0502222222"},
             {"name": "sleeper", "number": "0503333333"},
             {"name": "presser", "number": "0504444444"},
+            {"name": "pinner", "number": "0505555555"},
         ],
         "outgoing_calls": "contacts",
         "incoming_calls": "contacts",
@@ -401,6 +402,30 @@ def group_direct() -> None:
             str(ended),
         )
         set_block("off")
+
+        # PIN chosen on the phone: typed twice, saved to the app options, never logged
+        start, log_start = len(events()), len(app.lines)
+        app.send({"command": "call", "target": "pinner", "steps": [{"set_pin": True}]})
+        pin_event = wait_event(start, 30, event_type="phone_bridge_pin")
+        check("set_pin: reported as saved", bool(pin_event) and pin_event.get("result") == "saved", str(pin_event))
+        saved = mock("app_options") or {}
+        check(
+            "set_pin: the PIN reached the app options, other options kept",
+            saved.get("pin") == "2468" and saved.get("sip", {}).get("username") == "206",
+            str(sorted(saved)),
+        )
+        wait_event(start, 15, state="ended", direction="outgoing")
+        time.sleep(0.5)
+        check("set_pin: the digits are in no log line and no event",
+              not any("2468" in line for line in app.lines[log_start:])
+              and "2468" not in json.dumps(events()[start:]))  # fmt: skip
+        start = len(events())
+        incoming("0501234567", "2468#ww1#", 6)
+        code = wait_event(start, 25, event_type="phone_bridge_dtmf")
+        check(
+            "set_pin: the new PIN is required and works right away", bool(code) and code.get("code") == "1", str(code)
+        )
+        wait_event(start, 20, state="ended", direction="incoming")
 
         # MQTT status
         topics = sh("docker", "compose", "exec", "-T", "mqtt", "mosquitto_sub", "-t", "#", "-v", "-W", "2", check=False)

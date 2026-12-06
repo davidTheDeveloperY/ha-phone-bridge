@@ -101,7 +101,7 @@ networks. Use its IP address if its name only resolves inside the VPN.
 | `contacts` | List of `name` and `number`. Names can be used as call targets. |
 | `outgoing_calls` | `contacts` (default): only numbers in the list can be called. `any`: every number. `disabled`. |
 | `incoming_calls` | `contacts` (default): only callers in the list are answered. `any`: everyone. `disabled`. |
-| `pin` | Optional 4 to 12 digits. A caller must type the PIN and `#` before any code is passed on. Three wrong tries end the call. Recommended with `incoming_calls: any`. |
+| `pin` | Optional 4 to 12 digits. A caller must type the PIN and `#` before any code is passed on. Three wrong tries end the call. Recommended with `incoming_calls: any`. Can also be chosen on the phone, see [Setting the PIN on the phone](#setting-the-pin-on-the-phone). |
 | `block_entities` | Entity ids. While any of them is not `off`, no call is placed, incoming calls are not answered and a call in progress is ended. Use it for do-not-disturb, night mode or Shabbat and holidays (for example `binary_sensor.jewish_calendar_issur_melacha_in_effect`). If an entity cannot be read, calls are blocked. |
 | `max_calls_per_hour` | Safety limit for outgoing calls (default 6). |
 | `max_call_minutes` | A call is ended after this many minutes (default 15). |
@@ -167,8 +167,34 @@ data:
 ```
 
 Step types: `tone`, `play`, `say` (with optional `language`, `tts_engine`,
-`repeat`), `stream` (with optional `duration` in seconds), `wait` (seconds) and
-`hangup`.
+`repeat`), `stream` (with optional `duration` in seconds), `wait` (seconds),
+`set_pin` and `hangup`.
+
+### Setting the PIN on the phone
+
+The `set_pin` step lets the person on the call choose the PIN themselves: they
+type it (4 to 12 digits, then `#`), type it again, and the app saves it in its
+own options. The digits are never written to the log and never sent to Home
+Assistant, so the PIN does not pass through automations, the logbook or a chat.
+The new PIN applies from the next call.
+
+```yaml
+action: hassio.app_stdin
+data:
+  app: local_phone_bridge
+  input:
+    command: call
+    target: dana
+    steps:
+      - set_pin: true
+```
+
+Without sound files the step uses tones: the ready tone asks for the PIN, one
+beep asks for it again, the confirmation tone means saved, the error tone means
+"try again" (three tries). For spoken prompts give files from the `sounds`
+folder: `set_pin: {enter: pin_enter.wav, again: pin_again.wav, saved:
+pin_saved.wav, mismatch: pin_mismatch.wav, invalid: pin_invalid.wav}` (each is
+optional).
 
 ## Events
 
@@ -191,6 +217,11 @@ Step types: `tone`, `play`, `say` (with optional `language`, `tts_engine`,
 | `direction`, `number`, `name`, `call_id` | As above |
 
 On the phone: type the digits and `#`. `*` clears what was typed.
+
+**`phone_bridge_pin`** is fired when a `set_pin` step ends. `result` is `saved`,
+`failed` (three bad tries, or the options could not be saved), `timeout` or
+`aborted` (the call ended first). It carries `direction`, `number`, `name` and
+`call_id`, never the PIN.
 
 ### Example: listen to a room by calling in
 

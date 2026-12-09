@@ -112,6 +112,12 @@ configuration:
       wrong_pin:
         name: קוד PIN שגוי
         description: מושמעת אחרי קוד PIN שגוי.
+  menu_file:
+    name: קובץ תפריט
+    description: >-
+      אופציונלי. קובץ YAML בתיקיית ההגדרות של האפליקציה (לדוגמה menu.yaml)
+      שמתאר תפריט טלפוני עם תתי-תפריטים. כל מקש פותח תת-תפריט או מפעיל פעולה
+      לאוטומציות שלכם. ראו בתיעוד.
   tts_engine:
     name: מנוע דיבור
     description: ישות TTS להקראת הודעות, לדוגמה tts.google_translate_en_com.

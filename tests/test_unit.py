@@ -16,7 +16,7 @@ for candidate in (HERE.parent.parent / "phone_bridge", HERE.parent / "phone_brid
         sys.path.insert(0, str(package_root))
         break
 
-from phone_bridge import audio, bridge, config, vpn  # noqa: E402
+from phone_bridge import audio, bridge, config, menu, vpn  # noqa: E402
 from phone_bridge.config import ConfigError  # noqa: E402
 
 BASE = {"sip": {"server": "10.9.0.1", "username": "206", "password": "x"}}
@@ -301,6 +301,163 @@ class SetPin(unittest.TestCase):
     def test_unknown_prompt_refused(self):
         with self.assertRaises(bridge.CommandError):
             bridge.SetPinStep(cfg(), {"hello": "x.wav"})
+
+
+MENU = {
+    "menus": {
+        "main": {"prompt": "main.wav", "keys": {1: {"menu": "boiler"}, "4": {"action": "bye", "then": "hangup"}}},
+        "boiler": {
+            "keys": {
+                "1": {"action": "boiler_on", "then": "back"},
+                "2": {"action": "boiler_status"},
+                "3": {"action": "all_off", "then": "main"},
+            }
+        },
+    }
+}
+
+
+class MenuFile(unittest.TestCase):
+    def test_parse(self):
+        tree = menu.parse_menu(MENU)
+        self.assertEqual((tree.start, tree.back_key, tree.repeat_key), ("main", "*", "0"))
+        self.assertEqual(tree.menus["main"].keys["1"].menu, "boiler")  # an unquoted YAML key is a number
+        self.assertEqual(tree.menus["boiler"].keys["1"], menu.MenuKey(action="boiler_on", then="back"))
+        self.assertEqual(tree.menus["boiler"].keys["2"].then, "stay")
+
+    def test_bad_files(self):
+        for bad in (
+            {},
+            {"menus": {"main": {"keys": {"1": {"menu": "nowhere"}}}}},
+            {"menus": {"main": {"keys": {"12": {"action": "x"}}}}},
+            {"menus": {"main": {"keys": {"1": {"action": "x", "menu": "main"}}}}},
+            {"menus": {"main": {"keys": {"1": {"action": "Bad Name"}}}}},
+            {"menus": {"main": {"keys": {"1": {"action": "x", "then": "fly"}}}}},
+            {"menus": {"main": {"keys": {"1": {"menu": "main", "then": "back"}}}}},
+            {"menus": {"main": {"prompt": "../x.wav"}}},
+            {"menus": {"main": {}}, "start": "other"},
+            {"menus": {"main": {}}, "back_key": "x"},
+        ):
+            with self.assertRaises(ConfigError, msg=str(bad)):
+                menu.parse_menu(bad)
+
+
+class FakeEngine:
+    def __init__(self):
+        self.log = []
+
+    def answer(self, call, code=200):
+        self.log.append(("answer", code))
+
+    def hangup(self, call, code=0):
+        self.log.append(("hangup", code))
+
+
+class FakeApi:
+    def __init__(self):
+        self.events = []
+
+    def fire_event(self, event_type, data):
+        self.events.append((event_type, data))
+
+    def blocked_by(self, entities):
+        return None
+
+
+class MenuCall(unittest.TestCase):
+    """A whole incoming call against the real Bridge, with a fake SIP engine."""
+
+    def setUp(self):
+        self.now = 0.0
+        self.api = FakeApi()
+        self.bridge = bridge.Bridge(
+            cfg(contacts=[{"name": "dana", "number": "0501234567"}]),
+            self.api,
+            audio.Player(),
+            clock=lambda: self.now,
+            make_source=lambda source, live, label: audio.ToneSource("beep"),
+            background=lambda fn: fn(),
+        )
+        self.bridge.engine = FakeEngine()
+        self.bridge.menu_tree = menu.parse_menu(MENU)
+        self.call = object()
+        self.bridge.on_incoming(self.call, '"Dana" <sip:0501234567@pbx>')
+        self.bridge.tick()
+        self.bridge.on_call_state(self.call, "answered", 200, "OK")
+
+    def run_for(self, seconds):
+        """Let time pass; returns True if the menu was announced meanwhile."""
+        announced = False
+        for _ in range(int(seconds / 0.02)):
+            self.now += 0.02
+            self.bridge.player.pull()
+            self.bridge.tick()
+            announced = announced or self.announcing()
+        return announced
+
+    def press(self, keys):
+        for key in keys:
+            self.now += 0.3
+            self.bridge.on_dtmf(self.call, key)
+            self.bridge.tick()
+
+    def actions(self):
+        return [data["action"] for kind, data in self.api.events if kind == bridge.EVENT_MENU]
+
+    def announcing(self):
+        return getattr(self.bridge.session.step, "menu_announcement", False)
+
+    def test_starts_in_the_main_menu(self):
+        self.bridge.tick()
+        self.assertEqual(self.bridge.session.menu, "main")
+        self.assertTrue(self.announcing())
+
+    def test_submenu_action_and_back(self):
+        self.press("1")
+        self.assertEqual(self.bridge.session.menu, "boiler")
+        self.press("2")  # then: stay
+        self.assertEqual((self.actions(), self.bridge.session.menu), (["boiler_status"], "boiler"))
+        self.press("*")
+        self.assertEqual(self.bridge.session.menu, "main")
+        self.assertTrue(self.announcing())
+        self.assertFalse([kind for kind, _ in self.api.events if kind == bridge.EVENT_DTMF])
+
+    def test_then_back_speaks_the_menu_after_the_answer(self):
+        self.press("11")  # sub-menu, then boiler_on (then: back)
+        self.assertEqual((self.actions(), self.bridge.session.menu), (["boiler_on"], "main"))
+        self.assertFalse(self.announcing())  # waits for Home Assistant's answer first
+        self.bridge.handle_command({"command": "tone", "tone": "ok"})
+        self.bridge.tick()
+        self.assertEqual(self.bridge.session.step.label, "tone ok")
+        self.assertTrue(self.run_for(1.0))
+
+    def test_then_back_without_an_answer_speaks_the_menu_after_a_pause(self):
+        self.press("11")
+        self.assertFalse(self.run_for(bridge.MENU_ANNOUNCE_DELAY - 1.0))
+        self.assertTrue(self.run_for(1.2))
+
+    def test_then_main_and_then_hangup(self):
+        self.press("13")
+        self.assertEqual((self.actions(), self.bridge.session.menu), (["all_off"], "main"))
+        self.press("4")
+        self.run_for(bridge.MENU_ANNOUNCE_DELAY + 0.2)
+        self.assertIn(("hangup", 0), self.bridge.engine.log)
+
+    def test_unknown_key_gets_the_error_tone_and_the_menu_again(self):
+        self.press("9")
+        self.bridge.tick()
+        self.assertEqual(self.bridge.session.step.label, "prompt error")
+        self.assertTrue(self.run_for(1.5))
+        self.assertEqual(self.actions(), [])
+
+    def test_menu_command_and_leaving_the_menu(self):
+        self.bridge.handle_command({"command": "menu", "menu": "boiler"})
+        self.assertEqual(self.bridge.session.menu, "boiler")
+        self.bridge.handle_command({"command": "menu", "menu": "off"})
+        self.press("7")
+        self.run_for(4)
+        codes = [data["code"] for kind, data in self.api.events if kind == bridge.EVENT_DTMF]
+        self.assertEqual(codes, ["7"])
 
 
 if __name__ == "__main__":

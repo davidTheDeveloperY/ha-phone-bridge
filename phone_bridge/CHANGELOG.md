@@ -4,6 +4,19 @@ All notable changes to this app are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the app uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.4.0
+
+### Added
+
+- Phone menu with sub-menus (`menu_file` option): a YAML file describes menus,
+  their spoken prompts and what each key does: open a sub-menu, or fire an
+  action that reaches Home Assistant as a `phone_bridge_menu` event. Keys act
+  the moment they are pressed. `*` goes back to the previous menu and `0`
+  repeats the menu (both can be changed). After an action the caller can stay,
+  go back, return to the main menu or be hung up (`then`), and the menu is
+  spoken again after Home Assistant's answer has played.
+- `menu` command to put any call into a menu.
+
 ## 0.3.0
 
 ### Added

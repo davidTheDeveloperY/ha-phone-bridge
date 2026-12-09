@@ -120,6 +120,7 @@ exactly.
 | `tts_engine` | Text-to-speech entity for spoken messages, for example `tts.google_translate_en_com`. |
 | `tts_language` | Language for the engine, for example `he`. |
 | `codecs` | Audio codecs in order of preference. Default `PCMU`, `PCMA`. |
+| `menu_file` | Optional YAML file that describes a phone menu with sub-menus, see [Phone menu with sub-menus](#phone-menu-with-sub-menus). |
 | `prompts` | Optional sound files for people who call in: `pin` (asks for the PIN when the call is answered), `menu` (lists your codes; played after the correct PIN, or on answer when no PIN is set) and `wrong_pin`. A prompt stops when the caller presses a key. |
 | `feedback_tones` | Play a ready tone when a call is answered and a short tone after each code (default on). Used where no prompt file is set. |
 | `dtmf_timeout` | A code ends with `#`, or after this many seconds without a key (default 3). |
@@ -143,6 +144,7 @@ Send commands with the `hassio.app_stdin` action; `input` is the command.
 | `stream` | `stream` (name), `duration` | Connects a live stream to the current call. Without `duration` it stays until the call ends. |
 | `tone` | `tone`: `ready`, `ok`, `error`, `beep`, `alert` | Plays a signal tone. |
 | `steps` | `steps`: list | Plays several things in order (below). |
+| `menu` | `menu` (name, optional) | Puts the current call into the menu tree, at the start menu or the named one. `menu: "off"` leaves it. See [Phone menu with sub-menus](#phone-menu-with-sub-menus). |
 | `stop` | | Stops what is playing; the call stays open. |
 | `hangup` | | Ends the call. |
 | `dtmf` | `digits` | Sends key presses to the other side (for door openers or phone menus). |
@@ -276,6 +278,69 @@ triggers:
 conditions:
   - "{{ trigger.event.data.name in ['dana', 'alex'] }}"
 ```
+
+## Phone menu with sub-menus
+
+For more than a handful of codes, describe a menu in a YAML file, put it in the
+app's configuration folder (next to the `sounds` folder) and name it in the
+`menu_file` option, for example `menu.yaml`:
+
+```yaml
+start: main
+menus:
+  main:
+    prompt: menu_main.wav # "For the boiler press 1, for the camera press 2"
+    keys:
+      "1": { menu: boiler }
+      "2": { menu: camera }
+  boiler:
+    prompt: menu_boiler.wav # "To turn on press 1, off 2, status 3, back star"
+    keys:
+      "1": { action: boiler_on, then: back }
+      "2": { action: boiler_off, then: back }
+      "3": { action: boiler_status }
+  camera:
+    prompt: menu_camera.wav
+    keys:
+      "1": { action: camera_listen }
+```
+
+- A caller reaches the `start` menu when the call is answered (after the PIN,
+  if one is set). A key acts the moment it is pressed; no `#` is needed.
+- A key opens another menu (`menu:`) or fires an action (`action:`).
+- In every menu `*` returns to the previous menu and `0` plays the menu again.
+  Change them with `back_key:` and `repeat_key:` at the top of the file.
+- `then:` says where the caller goes after an action: `stay` (default), `back`
+  (the previous menu), `main`, or `hangup`. With `back` and `main` the menu is
+  spoken again once your automation's answer has finished playing.
+- `prompt` is a file in the `sounds` folder. Without one a short tone is played.
+- A key that is not in the menu gets the error tone and the menu again.
+
+Each action arrives in Home Assistant as a **`phone_bridge_menu`** event with
+`action`, `menu`, `key`, `direction`, `number`, `name` and `call_id`:
+
+```yaml
+automation:
+  - alias: "Phone menu: boiler on"
+    triggers:
+      - trigger: event
+        event_type: phone_bridge_menu
+        event_data:
+          action: boiler_on
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.boiler
+      - action: hassio.app_stdin
+        data:
+          app: local_phone_bridge
+          input: { command: play, play: boiler_is_on.wav }
+```
+
+Calls that Home Assistant places are not put into the menu by themselves; send
+`{command: menu}` (or `{command: menu, menu: boiler}`) to do that, and
+`{command: menu, menu: "off"}` to go back to plain codes. While a call is in a
+menu, `phone_bridge_dtmf` events are not fired.
 
 ## Status entities
 

@@ -16,9 +16,10 @@ import threading
 from . import EXIT_RESTART, VPN_DEV, __version__
 from .audio import Player
 from .bridge import Bridge
-from .config import ConfigError, load
+from .config import CONFIG_DIR, ConfigError, load
 from .ha import HomeAssistant
 from .log import setup
+from .menu import load_menu
 from .mqtt import MqttStatus
 from .net import resolve, route_device, source_address
 
@@ -63,6 +64,15 @@ def main() -> int:
     ha = HomeAssistant()
     player = Player()
     bridge = Bridge(cfg, ha, player)
+    if cfg.menu_file:
+        try:
+            bridge.menu_tree = load_menu(CONFIG_DIR / cfg.menu_file)
+            _LOG.info(
+                "Phone menu loaded from %s: %d menu(s), starts at '%s'",
+                cfg.menu_file, len(bridge.menu_tree.menus), bridge.menu_tree.start,
+            )  # fmt: skip
+        except ConfigError as err:
+            _LOG.error("Phone menu not used: %s", err)
     mqtt = MqttStatus(ha, cfg.vpn.enabled)
     vpn_up = False
     bridge.on_status = lambda status: mqtt.publish({**status, "vpn": vpn_up})

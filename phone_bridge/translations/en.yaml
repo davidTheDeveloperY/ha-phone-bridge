@@ -113,6 +113,12 @@ configuration:
       wrong_pin:
         name: Wrong PIN
         description: Played after a wrong PIN.
+  menu_file:
+    name: Menu file
+    description: >-
+      Optional. A YAML file in the app's configuration folder (for example
+      menu.yaml) that describes a phone menu with sub-menus. Each key opens a
+      sub-menu or fires an action for your automations. See the documentation.
   tts_engine:
     name: Text-to-speech engine
     description: TTS entity for spoken messages, for example tts.google_translate_en_com.

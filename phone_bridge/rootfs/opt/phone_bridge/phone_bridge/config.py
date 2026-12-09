@@ -144,6 +144,7 @@ class Config:
     block_entities: tuple[str, ...] = ()
     streams: tuple[Stream, ...] = ()
     prompts: Prompts = field(default_factory=Prompts)
+    menu_file: str = ""
     tts_engine: str = ""
     tts_language: str = ""
     max_calls_per_hour: int = 6
@@ -302,6 +303,10 @@ def parse(raw: dict) -> Config:
             raise ConfigError(f"prompts.{key}: give the name of a file in the sounds folder, without a path")
     prompts = Prompts(**{key: str(value or "") for key, value in prompts_raw.items()})
 
+    menu_file = str(raw.get("menu_file") or "").strip()
+    if menu_file and (menu_file.startswith("/") or ".." in Path(menu_file).parts):
+        raise ConfigError("menu_file must be a path inside the app's config folder")
+
     for key in ("outgoing_calls", "incoming_calls"):
         if str(raw.get(key, "contacts")) not in POLICIES:
             raise ConfigError(f"{key} must be one of: {', '.join(POLICIES)}")
@@ -326,6 +331,7 @@ def parse(raw: dict) -> Config:
         block_entities=block_entities,
         streams=tuple(streams),
         prompts=prompts,
+        menu_file=menu_file,
         tts_engine=str(raw.get("tts_engine") or "").strip(),
         tts_language=str(raw.get("tts_language") or "").strip(),
         max_calls_per_hour=_int(raw, "max_calls_per_hour", 6, 1, 120),

@@ -1,6 +1,6 @@
 # https://developers.home-assistant.io/docs/apps/configuration
 name: Phone Bridge
-version: "0.3.0"
+version: "0.4.0"
 slug: phone_bridge
 description: >-
   Makes Home Assistant a SIP extension of your PBX: place and receive phone
@@ -96,6 +96,7 @@ schema:
     pin: "str?"
     menu: "str?"
     wrong_pin: "str?"
+  menu_file: "str?"
   tts_engine: "str?"
   tts_language: "str?"
   max_calls_per_hour: int(1,120)

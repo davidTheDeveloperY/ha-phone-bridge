@@ -9,6 +9,7 @@ RUN apk add --no-cache \
         openvpn \
         py3-paho-mqtt \
         py3-pjsua \
+        py3-yaml \
         python3 \
         wireguard-tools-wg
 

@@ -163,7 +163,9 @@ def all_recordings() -> set[str]:
 class App:
     """One run of the app container."""
 
-    def __init__(self, options: dict, config_files: dict[str, Path] | None = None):
+    def __init__(
+        self, options: dict, config_files: dict[str, Path] | None = None, text_files: dict[str, str] | None = None
+    ):
         self.dir = Path(tempfile.mkdtemp(prefix="phone-bridge-app-", dir=SHARED))
         (self.dir / "data").mkdir()
         (self.dir / "config" / "sounds").mkdir(parents=True)
@@ -173,6 +175,8 @@ class App:
         write_tone(self.dir / "config" / "sounds" / "menu700.wav", 700, 6.0)
         for name, source in (config_files or {}).items():
             shutil.copy(source, self.dir / "config" / name)
+        for name, text in (text_files or {}).items():
+            (self.dir / "config" / name).write_text(text, encoding="utf-8")
         sh("docker", "rm", "-f", APP_NAME, check=False)
         self.lines: list[str] = []
         self.proc = subprocess.Popen(
@@ -598,7 +602,63 @@ def group_wireguard() -> None:
         app.stop()
 
 
-GROUPS = {"direct": group_direct, "openvpn": group_openvpn, "hostile": group_hostile, "wireguard": group_wireguard}
+MENU_YAML = """\
+start: main
+menus:
+  main:
+    prompt: menu700.wav
+    keys:
+      "1": {menu: boiler}
+  boiler:
+    prompt: pin520.wav
+    keys:
+      "1": {action: boiler_on}
+      "2": {action: boiler_off, then: back}
+"""
+
+
+def group_menu() -> None:
+    print("\n== Phone menu with a sub-menu ==")
+    set_block("off")
+    app = App(base_options(menu_file="menu.yaml"), text_files={"menu.yaml": MENU_YAML})
+    try:
+        if not check("registers with the PBX", app.wait_log("Registered with the PBX")):
+            print(app.log_tail())
+            return
+        check("menu file loaded", app.wait_log("Phone menu loaded from menu.yaml: 2 menu", 5) is not None)
+        # The caller hears the main menu, presses 1 (sub-menu), 2 (action, then back) and * (back).
+        start, known = len(events()), all_recordings()
+        incoming("0501234567", "1ww2wwwwwwww*", 6)
+        action = wait_event(start, 20, event_type="phone_bridge_menu")
+        check("menu: the action reaches Home Assistant with its menu and key",
+              bool(action) and action.get("action") == "boiler_off" and action.get("menu") == "boiler"
+              and action.get("key") == "2" and action.get("name") == "dana", str(action))  # fmt: skip
+        ended = wait_event(start, 30, state="ended", direction="incoming")
+        check(
+            "menu: call ends when the caller hangs up",
+            bool(ended) and ended.get("reason") == "remote_hangup",
+            str(ended),
+        )
+        kinds = [e["event_type"] for e in events()[start:]]
+        check("menu: keys are not sent as plain codes", "phone_bridge_dtmf" not in kinds, str(kinds))
+        check("menu: exactly one action for the three keys", kinds.count("phone_bridge_menu") == 1, str(kinds))
+        time.sleep(1.0)
+        rec = recordings("in", known)
+        tones = tone_seconds(rec[-1], [520, 700]) if rec else {}
+        check("menu: caller heard the main menu, the sub-menu, and the main menu again after the action",
+              tones.get(700, 0) >= 6.0 and 0.5 <= tones.get(520, 0) <= 2.5, str(tones))  # fmt: skip
+        check("menu: navigation is in the log", app.wait_log("Menu boiler, key 2: boiler_off", 2) is not None)
+    finally:
+        app.stop()
+
+
+GROUPS = {
+    "menu": group_menu,
+    "direct": group_direct,
+    "openvpn": group_openvpn,
+    "hostile": group_hostile,
+    "wireguard": group_wireguard,
+}
 
 
 def main() -> int:

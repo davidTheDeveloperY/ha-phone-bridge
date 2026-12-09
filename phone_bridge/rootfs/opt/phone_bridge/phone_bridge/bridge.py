@@ -22,12 +22,18 @@ from .audio import TONES, FfmpegSource, Player, Source, ToneSource
 from .config import RUN_DIR, SOUNDS_DIR, Config, ConfigError, number_from_uri
 from .ha import HaError, HomeAssistant
 from .log import mask_number
+from .menu import MenuTree
 
 _LOG = logging.getLogger("phone_bridge")
 
 EVENT_CALL = "phone_bridge_call"
 EVENT_DTMF = "phone_bridge_dtmf"
 EVENT_PIN = "phone_bridge_pin"
+EVENT_MENU = "phone_bridge_menu"
+
+# After a menu action that sends the caller to another menu, wait this long for
+# Home Assistant's spoken answer before announcing that menu.
+MENU_ANNOUNCE_DELAY = 2.5
 
 # While a PIN is being typed (to authenticate, or to set a new one) a pause this
 # long ends the entry, even when dtmf_timeout is shorter.
@@ -106,8 +112,9 @@ class PromptStep(Step):
 
     interruptible = True
 
-    def __init__(self, file: str, tone: str):
+    def __init__(self, file: str, tone: str, menu_announcement: bool = False):
         self.file, self.tone = file, tone
+        self.menu_announcement = menu_announcement
         self.label = f"prompt {file or tone}"
         self._source: Source | None = None
 
@@ -478,6 +485,11 @@ class Session:
     last_block_check: float = 0.0
     end_reason: str = ""
     capture: SetPinStep | None = None  # a step that owns the keypad right now
+    menu: str = ""  # current menu of the phone menu tree ("" = plain codes)
+    menu_stack: list = field(default_factory=list)
+    announce_at: float | None = None  # when to speak the current menu, if nothing else plays
+    announce_after_steps: bool = False  # speak the current menu once the current audio ends
+    hangup_at: float | None = None  # end the call then, unless Home Assistant plays something first
 
     @property
     def who(self) -> str:
@@ -502,6 +514,7 @@ class Bridge:
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bg") if background is None else None
         self.background = background or (lambda fn: self._pool.submit(self._guard, fn))  # type: ignore[union-attr]
         self.engine = None  # set by the worker once SIP is up
+        self.menu_tree: MenuTree | None = None  # set by the worker when a menu file is configured
         self.session: Session | None = None
         self.registered = False
         self._reg_code = 0
@@ -606,6 +619,12 @@ class Bridge:
         if self.cfg.block_entities and now - session.last_block_check > BLOCK_RECHECK_SECONDS:
             session.last_block_check = now
             self._recheck_block(session)
+        if session.step is None and not session.steps:
+            if session.hangup_at is not None and now >= session.hangup_at:
+                self.end_call("completed")
+                return
+            if session.announce_at is not None and now >= session.announce_at and session.menu:
+                self._announce_menu(session)
         self._run_steps(session, now)
 
     def _run_steps(self, session: Session, now: float) -> None:
@@ -622,6 +641,8 @@ class Bridge:
                 return  # the step ended the call
             if not session.steps and session.hangup_when_done:
                 self.end_call("completed")
+            elif not session.steps and session.announce_after_steps and session.menu:
+                self._announce_menu(session)
             return
         if now - session.last_activity > self.cfg.idle_timeout:
             _LOG.info("Call with %s idle for %d s, hanging up", session.who, self.cfg.idle_timeout)
@@ -673,6 +694,8 @@ class Bridge:
                 self._cmd_call(command)
             elif name in ("say", "play", "stream", "tone", "steps"):
                 self._cmd_play(command)
+            elif name == "menu":
+                self._cmd_menu(command)
             elif name == "stop":
                 self._require_active()
                 self._set_steps([], False)
@@ -703,6 +726,13 @@ class Bridge:
         session = self._require_active()
         if session.capture is not None:
             session.capture.abort(self)
+        if session.menu and (session.announce_at is not None or getattr(session.step, "menu_announcement", False)):
+            # Home Assistant answers a menu action: speak the menu after its answer.
+            session.announce_at = None
+            session.announce_after_steps = bool(steps)
+        if session.hangup_at is not None:
+            session.hangup_at = None
+            hangup_when_done = True
         self.player.stop()
         session.step = None
         session.steps = deque(steps)
@@ -715,6 +745,22 @@ class Bridge:
         if not steps:
             raise CommandError("nothing to play: give say, play, stream, tone or steps")
         self._set_steps(steps, bool(command.get("hangup_after", False)))
+
+    def _cmd_menu(self, command: dict) -> None:
+        """Put the current call into a menu of the menu tree (or out of it)."""
+        session = self._require_active()
+        target = command.get("menu")
+        if target in (False, "", "off"):
+            session.menu, session.menu_stack = "", []
+            session.announce_at, session.announce_after_steps = None, False
+            return
+        if self.menu_tree is None:
+            raise CommandError("no menu file is configured (option menu_file)")
+        name = self.menu_tree.start if target in (None, True) else str(target)
+        if name not in self.menu_tree.menus:
+            raise CommandError(f"there is no menu '{name}'")
+        session.menu_stack = []
+        self._enter_menu(session, name)
 
     def _cmd_call(self, command: dict) -> None:
         target = str(command.get("target") or command.get("number") or "").strip()
@@ -840,10 +886,12 @@ class Bridge:
             session.state = "active"
             session.answered = session.last_activity = session.last_block_check = now
             if session.direction == "incoming" and not session.steps:
-                if session.authenticated:
-                    self._prompt(session, self.cfg.prompts.menu, "ready")
-                else:
+                if not session.authenticated:
                     self._prompt(session, self.cfg.prompts.pin, "ready")
+                elif self.menu_tree is not None:
+                    self._enter_menu(session, self.menu_tree.start)
+                else:
+                    self._prompt(session, self.cfg.prompts.menu, "ready")
             _LOG.info("Call with %s answered", session.who)
             self._call_event(session, "answered")
             self._publish()
@@ -873,6 +921,9 @@ class Bridge:
         if getattr(session.step, "interruptible", False):
             self.player.stop()  # the caller already knows what to press
             session.step = None
+        if session.menu and session.authenticated and self.menu_tree is not None:
+            self._menu_key(session, digit, now)
+            return
         if digit == "#":
             if session.digits:
                 self._code_entered(session)
@@ -881,6 +932,66 @@ class Bridge:
         elif digit.isalnum():
             session.digits = (session.digits + digit)[-32:]
             session.last_digit = now
+
+    # -- phone menu tree ---------------------------------------------------
+
+    def _enter_menu(self, session: Session, name: str) -> None:
+        if session.menu and session.menu != name:
+            session.menu_stack.append(session.menu)
+            del session.menu_stack[:-8]
+        session.menu = name
+        self._announce_menu(session)
+
+    def _announce_menu(self, session: Session) -> None:
+        """Speak the current menu now, instead of whatever is playing."""
+        assert self.menu_tree is not None
+        session.announce_at, session.announce_after_steps = None, False
+        prompt = self.menu_tree.menus[session.menu].prompt
+        if not prompt and not self.cfg.feedback_tones:
+            return
+        self.player.stop()
+        session.step = None
+        session.steps = deque([PromptStep(prompt, "ready", menu_announcement=True)])
+
+    def _menu_key(self, session: Session, digit: str, now: float) -> None:
+        tree = self.menu_tree
+        assert tree is not None
+        menu = tree.menus[session.menu]
+        key = menu.keys.get(digit)
+        session.digits = ""
+        if key is None:
+            if digit == tree.back_key:
+                session.menu = session.menu_stack.pop() if session.menu_stack else tree.start
+                self._announce_menu(session)
+            elif digit == tree.repeat_key:
+                self._announce_menu(session)
+            elif digit != "#":
+                self.player.stop()
+                session.step = None
+                session.steps = deque([PromptStep("", "error")])
+                session.announce_after_steps = True
+            return
+        if key.menu:
+            self._enter_menu(session, key.menu)
+            return
+        _LOG.info("Menu %s, key %s: %s (%s)", menu.name, digit, key.action, session.who)
+        self._event(
+            EVENT_MENU,
+            {"action": key.action, "menu": menu.name, "key": digit, "direction": session.direction,
+             "number": session.number, "name": session.name, "call_id": session.id},
+        )  # fmt: skip
+        self.player.stop()
+        session.step = None
+        session.steps.clear()
+        session.announce_at, session.announce_after_steps = None, False
+        if key.then == "hangup":
+            session.hangup_at = now + MENU_ANNOUNCE_DELAY
+        elif key.then in ("back", "main"):
+            if key.then == "back" and session.menu_stack:
+                session.menu = session.menu_stack.pop()
+            else:
+                session.menu, session.menu_stack = tree.start, []
+            session.announce_at = now + MENU_ANNOUNCE_DELAY
 
     def _prompt(self, session: Session, file: str, tone: str) -> None:
         """Play one of the call's own prompts now, instead of whatever is playing."""
@@ -901,7 +1012,10 @@ class Bridge:
             if hmac.compare_digest(code.encode(), self.cfg.pin.encode()):
                 session.authenticated = True
                 _LOG.info("Caller %s entered the PIN", session.who)
-                self._prompt(session, self.cfg.prompts.menu, "ok")
+                if self.menu_tree is not None:
+                    self._enter_menu(session, self.menu_tree.start)
+                else:
+                    self._prompt(session, self.cfg.prompts.menu, "ok")
                 self._call_event(session, "authenticated")
                 return
             session.pin_failures += 1

@@ -1,0 +1,41 @@
+{
+  "sip": {
+    "server": "pbx.example.com",
+    "username": "206",
+    "password": "CHANGE-ME",
+    "transport": "udp",
+    "register": true
+  },
+  "vpn": {
+    "type": "none",
+    "routes": []
+  },
+  "mqtt": {
+    "host": "mosquitto",
+    "port": 1883,
+    "username": "",
+    "password": ""
+  },
+  "codecs": [
+    "PCMU",
+    "PCMA"
+  ],
+  "contacts": [
+    {
+      "name": "dana",
+      "number": "+15551234567"
+    }
+  ],
+  "outgoing_calls": "contacts",
+  "incoming_calls": "contacts",
+  "block_entities": [],
+  "streams": [],
+  "prompts": {},
+  "max_calls_per_hour": 6,
+  "max_call_minutes": 15,
+  "ring_timeout": 40,
+  "idle_timeout": 30,
+  "dtmf_timeout": 3,
+  "feedback_tones": true,
+  "log_level": "info"
+}

@@ -4,6 +4,24 @@ All notable changes to this app are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the app uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.5.0
+
+### Added
+
+- Standalone mode: the same image runs as a plain Docker container next to
+  Home Assistant Container, without the Supervisor. Set `HA_URL` and `HA_TOKEN`
+  (a long-lived access token); options come from `/data/options.json` (or
+  `options.yaml`) and user files from `/config`. See the documentation and
+  `examples/standalone` in the repository.
+- `mqtt` options: use your own broker (host, port, user name, password, TLS)
+  instead of the one the Supervisor offers.
+- Commands over MQTT on the topic `phone_bridge/command`: always on in
+  standalone mode, off under the Supervisor unless `mqtt.commands` is set.
+  Retained messages are ignored.
+- Standalone: a PIN chosen on the phone (`set_pin`) is saved to `/data/pin`.
+
+Nothing changes for installations under the Supervisor.
+
 ## 0.4.0
 
 ### Added

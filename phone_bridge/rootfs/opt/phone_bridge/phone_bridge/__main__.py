@@ -16,6 +16,7 @@ import time
 
 from . import EXIT_RESTART, __version__
 from .config import ConfigError, load
+from .ha import HomeAssistant
 from .log import setup
 from .vpn import VpnManager, environment_ok
 
@@ -87,6 +88,18 @@ def main() -> int:
         cfg.sip.username, cfg.sip.server, cfg.outgoing_calls, cfg.incoming_calls,
         len(cfg.contacts), len(cfg.streams),
     )  # fmt: skip
+    ha = HomeAssistant()
+    if ha.standalone:
+        _LOG.info("Standalone mode: Home Assistant at %s (HA_URL), no Supervisor", ha.base_url)
+        if not ha.base_url.startswith(("http://", "https://")):
+            _LOG.error("HA_URL must start with http:// or https://")
+            return 1
+        if not ha.token:
+            _LOG.error("HA_TOKEN is empty: create a long-lived access token in Home Assistant and pass it in")
+            return 1
+        problem = ha.check()
+        if problem:
+            _LOG.warning("Home Assistant is not reachable yet: %s (the app keeps trying when it needs it)", problem)
     if cfg.block_entities:
         _LOG.info("Calls are blocked while any of these is not 'off': %s", ", ".join(cfg.block_entities))
     if cfg.incoming_calls == "any" and not cfg.pin:

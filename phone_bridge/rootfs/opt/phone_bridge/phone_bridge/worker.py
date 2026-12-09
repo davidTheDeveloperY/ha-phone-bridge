@@ -73,7 +73,12 @@ def main() -> int:
             )  # fmt: skip
         except ConfigError as err:
             _LOG.error("Phone menu not used: %s", err)
-    mqtt = MqttStatus(ha, cfg.vpn.enabled)
+    mqtt = MqttStatus(
+        ha,
+        cfg.vpn.enabled,
+        cfg.mqtt,
+        on_command=lambda command: bridge.run_soon(lambda: bridge.handle_command(command)),
+    )
     vpn_up = False
     bridge.on_status = lambda status: mqtt.publish({**status, "vpn": vpn_up})
     mqtt.start()

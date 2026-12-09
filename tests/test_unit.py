@@ -303,6 +303,123 @@ class SetPin(unittest.TestCase):
             bridge.SetPinStep(cfg(), {"hello": "x.wav"})
 
 
+class Standalone(unittest.TestCase):
+    """Without the Supervisor: HA_URL and HA_TOKEN, own MQTT settings, PIN in a file."""
+
+    def client(self, env):
+        import os
+        from unittest import mock as umock
+
+        from phone_bridge import ha
+
+        with umock.patch.dict(os.environ, env, clear=False):
+            for key in ("HA_URL", "HA_TOKEN", "SUPERVISOR_TOKEN"):
+                if key not in env:
+                    os.environ.pop(key, None)
+            api = ha.HomeAssistant()
+        api.calls = []
+
+        def fake_request(method, path, body=None, raw=False):
+            api.calls.append((method, path))
+            if path.endswith("/tts_get_url"):
+                return {"path": "/api/tts_proxy/x.mp3"}
+            return b"audio" if raw else {"state": "off"}
+
+        api._request = fake_request
+        return api
+
+    def test_paths_under_the_supervisor(self):
+        api = self.client({"SUPERVISOR_TOKEN": "t"})
+        self.assertFalse(api.standalone)
+        self.assertEqual((api.base_url, api.token), ("http://supervisor", "t"))
+        api.fire_event("x", {})
+        api.state("sensor.a")
+        self.assertEqual(api.calls, [("POST", "/core/api/events/x"), ("GET", "/core/api/states/sensor.a")])
+
+    def test_paths_standalone(self):
+        import tempfile
+
+        api = self.client({"HA_URL": "http://ha.local:8123/", "HA_TOKEN": "long-lived"})
+        self.assertTrue(api.standalone)
+        self.assertEqual((api.base_url, api.token), ("http://ha.local:8123", "long-lived"))
+        api.fire_event("x", {})
+        api.state("sensor.a")
+        with tempfile.TemporaryDirectory() as tmp:
+            api.tts_audio("tts.x", "hi", "", Path(tmp))
+        self.assertEqual(
+            api.calls,
+            [
+                ("POST", "/api/events/x"),
+                ("GET", "/api/states/sensor.a"),
+                ("POST", "/api/tts_get_url"),
+                ("GET", "/api/tts_proxy/x.mp3"),
+            ],
+        )
+        self.assertIsNone(api.mqtt_service())  # no Supervisor to ask
+
+    def test_pin_goes_to_a_file_and_wins_over_the_options(self):
+        import json
+        import tempfile
+
+        api = self.client({"HA_URL": "http://ha.local:8123", "HA_TOKEN": "x"})
+        with tempfile.TemporaryDirectory() as tmp:
+            options = Path(tmp) / "options.json"
+            options.write_text(json.dumps({**BASE, "pin": "1111"}))
+            self.assertEqual(config.load(options).pin, "1111")
+            api.save_app_option("pin", "2468", options)
+            pin_file = Path(tmp) / "pin"
+            self.assertEqual((pin_file.read_text().strip(), pin_file.stat().st_mode & 0o777), ("2468", 0o600))
+            self.assertEqual(config.load(options).pin, "2468")
+            self.assertEqual(api.calls, [])  # nothing sent anywhere
+            with self.assertRaises(bridge.HaError):
+                api.save_app_option("sip", {}, options)
+
+    def test_options_yaml(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            text = "sip:\n  server: pbx\n  username: '7'\n  password: x\nmqtt:\n  host: broker\n"
+            (Path(tmp) / "options.yaml").write_text(text)
+            c = config.load(Path(tmp) / "options.json")
+            self.assertEqual((c.sip.username, c.mqtt.host, c.mqtt.port), ("7", "broker", 1883))
+            with self.assertRaises(ConfigError):
+                config.load(Path(tmp) / "missing" / "options.json")
+
+    def test_mqtt_options(self):
+        c = cfg(mqtt={"host": "broker", "port": 8883, "username": "u", "password": "p", "ssl": True, "commands": True})
+        self.assertEqual((c.mqtt.host, c.mqtt.port, c.mqtt.ssl, c.mqtt.commands), ("broker", 8883, True, True))
+        self.assertIsNone(cfg().mqtt.commands)
+        for bad in ({"host": "mqtt://broker"}, {"port": 0}, {"hots": "x"}):
+            with self.assertRaises(ConfigError, msg=str(bad)):
+                cfg(mqtt=bad)
+
+    def test_commands_over_mqtt(self):
+        from types import SimpleNamespace
+
+        from phone_bridge import mqtt as link
+
+        got = []
+        supervised, standalone = SimpleNamespace(standalone=False), SimpleNamespace(standalone=True)
+        self.assertFalse(link.MqttStatus(supervised, False, cfg().mqtt, got.append).commands_enabled)
+        on = cfg(mqtt={"commands": True}).mqtt
+        self.assertTrue(link.MqttStatus(supervised, False, on, got.append).commands_enabled)
+        off = cfg(mqtt={"commands": False}).mqtt
+        self.assertFalse(link.MqttStatus(standalone, False, off, got.append).commands_enabled)
+        status = link.MqttStatus(standalone, False, cfg(mqtt={"host": "broker"}).mqtt, got.append)
+        self.assertTrue(status.commands_enabled)
+        self.assertEqual(status._broker()["host"], "broker")
+
+        def message(payload, retain=False, topic=link.COMMAND):
+            return SimpleNamespace(topic=topic, payload=payload, retain=retain)
+
+        status._on_message(None, None, message(b'{"command": "hangup"}'))
+        status._on_message(None, None, message(b'{"command": "call", "target": "dana"}', retain=True))
+        status._on_message(None, None, message(b"not json"))
+        status._on_message(None, None, message(b'{"command": "x"}', topic="other/topic"))
+        status._on_message(None, None, message(b" " * 20000))
+        self.assertEqual(got, [{"command": "hangup"}])
+
+
 MENU = {
     "menus": {
         "main": {"prompt": "main.wav", "keys": {1: {"menu": "boiler"}, "4": {"action": "bye", "then": "hangup"}}},

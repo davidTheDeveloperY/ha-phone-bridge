@@ -113,6 +113,34 @@ configuration:
       wrong_pin:
         name: Wrong PIN
         description: Played after a wrong PIN.
+  mqtt:
+    name: MQTT
+    description: >-
+      Normally leave this empty: the broker Home Assistant offers (for example
+      the Mosquitto app) is used for the status entities. Fill it in to use
+      another broker, or to let Home Assistant send commands over MQTT.
+    fields:
+      host:
+        name: Broker host
+        description: Host name or IP address of your own MQTT broker.
+      port:
+        name: Port
+        description: Default 1883.
+      username:
+        name: User name
+        description: Leave empty if the broker needs no login.
+      password:
+        name: Password
+        description: Leave empty if the broker needs no login.
+      ssl:
+        name: TLS
+        description: Connect to the broker with TLS.
+      commands:
+        name: Accept commands over MQTT
+        description: >-
+          Also accept commands on the topic phone_bridge/command (the same
+          commands as with the hassio.app_stdin action). Anyone who can publish
+          to the broker can then place calls to your contacts.
   menu_file:
     name: Menu file
     description: >-

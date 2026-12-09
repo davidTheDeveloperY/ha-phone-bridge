@@ -8,3 +8,4 @@ __pycache__/
 wg*.conf
 options.json
 secrets.yaml
+.env

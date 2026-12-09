@@ -1,0 +1,33 @@
+# Phone Bridge next to Home Assistant Container (no Supervisor).
+#
+#   1. cp .env.example .env            and put your long-lived access token in it
+#   2. mkdir -p data config/sounds
+#   3. cp options.example.json data/options.json   and fill it in
+#   4. docker compose up -d && docker compose logs -f
+#
+# Full description: phone_bridge/DOCS.md, "Running without the Supervisor".
+services:
+  phone-bridge:
+    image: ghcr.io/davidthedevelopery/phone-bridge:latest
+    container_name: phone-bridge
+    restart: unless-stopped
+    environment:
+      # How this container reaches Home Assistant. With Home Assistant on the
+      # host network use the host's address, e.g. http://192.168.1.10:8123
+      HA_URL: http://homeassistant:8123
+      HA_TOKEN: ${HA_TOKEN:?put a long-lived access token in .env}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./data:/data          # options.json or options.yaml; the app writes the phone-set PIN here
+      - ./config:/config:ro   # VPN file, sounds/, menu.yaml
+    # Needed only for the built-in VPN client (vpn.type openvpn or wireguard).
+    # The tunnel exists only inside this container.
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    # For a PBX on your LAN that cannot handle NAT, also publish these and set
+    # sip.public_address to the Docker host's address:
+    # ports:
+    #   - "5060:5060/udp"
+    #   - "10000-10001:10000-10001/udp"

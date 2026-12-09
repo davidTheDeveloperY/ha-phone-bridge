@@ -33,6 +33,12 @@ PBX services and others).
 
 Setup, commands, events and examples: [phone_bridge/DOCS.md](phone_bridge/DOCS.md).
 
+### Without the Supervisor (Home Assistant Container)
+
+The same image runs as a plain Docker container next to Home Assistant: it
+talks to Home Assistant with a long-lived access token and takes commands over
+MQTT. Start from [examples/standalone](examples/standalone).
+
 ## Apps in this repository
 
 ### [Phone Bridge](./phone_bridge)

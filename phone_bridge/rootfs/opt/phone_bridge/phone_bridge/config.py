@@ -13,6 +13,9 @@ OPTIONS_PATH = Path(os.environ.get("PHONE_BRIDGE_OPTIONS", "/data/options.json")
 CONFIG_DIR = Path(os.environ.get("PHONE_BRIDGE_CONFIG_DIR", "/config"))
 SOUNDS_DIR = CONFIG_DIR / "sounds"
 RUN_DIR = Path(os.environ.get("PHONE_BRIDGE_RUN_DIR", "/run/phone_bridge"))
+# Standalone mode keeps a PIN chosen on the phone here (the Supervisor keeps it
+# in the app options instead). When the file exists it wins over the options.
+PIN_FILE = OPTIONS_PATH.parent / "pin"
 
 SUPPORTED_CODECS = {
     "PCMU": "PCMU/8000/1",
@@ -84,6 +87,18 @@ class Prompts:
 
 
 @dataclass(frozen=True)
+class MqttConfig:
+    """Own MQTT broker settings. Empty host: ask the Supervisor (app mode only)."""
+
+    host: str = ""
+    port: int = 1883
+    username: str = ""
+    password: str = ""
+    ssl: bool = False
+    commands: bool | None = None  # accept commands on MQTT; None = only in standalone mode
+
+
+@dataclass(frozen=True)
 class SipConfig:
     server: str
     username: str
@@ -144,6 +159,7 @@ class Config:
     block_entities: tuple[str, ...] = ()
     streams: tuple[Stream, ...] = ()
     prompts: Prompts = field(default_factory=Prompts)
+    mqtt: MqttConfig = field(default_factory=MqttConfig)
     menu_file: str = ""
     tts_engine: str = ""
     tts_language: str = ""
@@ -303,6 +319,23 @@ def parse(raw: dict) -> Config:
             raise ConfigError(f"prompts.{key}: give the name of a file in the sounds folder, without a path")
     prompts = Prompts(**{key: str(value or "") for key, value in prompts_raw.items()})
 
+    mqtt_raw = raw.get("mqtt") or {}
+    unknown = set(mqtt_raw) - {"host", "port", "username", "password", "ssl", "commands"}
+    if unknown:
+        raise ConfigError(f"mqtt: unknown setting {sorted(unknown)}")
+    mqtt_host = str(mqtt_raw.get("host") or "").strip()
+    if re.search(r"[\s/@]", mqtt_host):
+        raise ConfigError("mqtt.host must be a host name or IP address")
+    commands = mqtt_raw.get("commands")
+    mqtt = MqttConfig(
+        host=mqtt_host,
+        port=_int(mqtt_raw, "port", 1883, 1, 65535),
+        username=str(mqtt_raw.get("username") or ""),
+        password=str(mqtt_raw.get("password") or ""),
+        ssl=bool(mqtt_raw.get("ssl", False)),
+        commands=None if commands is None else bool(commands),
+    )
+
     menu_file = str(raw.get("menu_file") or "").strip()
     if menu_file and (menu_file.startswith("/") or ".." in Path(menu_file).parts):
         raise ConfigError("menu_file must be a path inside the app's config folder")
@@ -331,6 +364,7 @@ def parse(raw: dict) -> Config:
         block_entities=block_entities,
         streams=tuple(streams),
         prompts=prompts,
+        mqtt=mqtt,
         menu_file=menu_file,
         tts_engine=str(raw.get("tts_engine") or "").strip(),
         tts_language=str(raw.get("tts_language") or "").strip(),
@@ -344,12 +378,35 @@ def parse(raw: dict) -> Config:
     )
 
 
-def load(path: Path | None = None) -> Config:
-    path = path or OPTIONS_PATH
+def read_options(path: Path) -> dict:
+    """The raw options: /data/options.json, or options.yaml next to it."""
+    yaml_path = path.with_suffix(".yaml")
+    if not path.exists() and yaml_path.exists():
+        import yaml  # only needed for a hand-written YAML options file
+
+        try:
+            raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as err:
+            raise ConfigError(f"options file {yaml_path} cannot be read: {err}") from err
+    else:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as err:
+            raise ConfigError(f"options file {path} not found (or {yaml_path.name} next to it)") from err
+        except json.JSONDecodeError as err:
+            raise ConfigError(f"options file {path} is not valid JSON: {err}") from err
+    if not isinstance(raw, dict):
+        raise ConfigError("the options file must contain a mapping of options")
+    return raw
+
+
+def load(path: Path | None = None, pin_file: Path | None = None) -> Config:
+    raw = read_options(path or OPTIONS_PATH)
+    pin_file = pin_file or (PIN_FILE if path is None else path.parent / "pin")
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as err:
-        raise ConfigError(f"options file {path} not found") from err
-    except json.JSONDecodeError as err:
-        raise ConfigError(f"options file {path} is not valid JSON: {err}") from err
+        saved_pin = pin_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        saved_pin = ""
+    if saved_pin:
+        raw = {**raw, "pin": saved_pin}
     return parse(raw)

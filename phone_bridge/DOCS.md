@@ -120,6 +120,7 @@ exactly.
 | `tts_engine` | Text-to-speech entity for spoken messages, for example `tts.google_translate_en_com`. |
 | `tts_language` | Language for the engine, for example `he`. |
 | `codecs` | Audio codecs in order of preference. Default `PCMU`, `PCMA`. |
+| `mqtt` | Optional. `host`, `port`, `username`, `password`, `ssl` to use your own broker instead of the one Home Assistant offers; `commands: true` to accept commands on the topic `phone_bridge/command`. See [Running without the Supervisor](#running-without-the-supervisor-standalone). |
 | `menu_file` | Optional YAML file that describes a phone menu with sub-menus, see [Phone menu with sub-menus](#phone-menu-with-sub-menus). |
 | `prompts` | Optional sound files for people who call in: `pin` (asks for the PIN when the call is answered), `menu` (lists your codes; played after the correct PIN, or on answer when no PIN is set) and `wrong_pin`. A prompt stops when the caller presses a key. |
 | `feedback_tones` | Play a ready tone when a call is answered and a short tone after each code (default on). Used where no prompt file is set. |
@@ -359,6 +360,64 @@ sends audio only to the announced address:
 1. On the app's **Configuration** tab, under **Network**, enable the ports
    `5060/udp`, `10000/udp` and `10001/udp`.
 2. Set `sip.public_address` to the LAN address of your Home Assistant host.
+
+## Running without the Supervisor (standalone)
+
+On Home Assistant Container (plain Docker, no Supervisor) there are no apps, so
+run the same image as an ordinary container next to Home Assistant. A ready
+example is in the repository under `examples/standalone`.
+
+```yaml
+services:
+  phone-bridge:
+    image: ghcr.io/davidthedevelopery/phone-bridge:latest
+    restart: unless-stopped
+    environment:
+      HA_URL: http://homeassistant:8123 # how this container reaches Home Assistant
+      HA_TOKEN: ${HA_TOKEN} # long-lived access token (Profile -> Security)
+    volumes:
+      - ./data:/data # options.json (or options.yaml); the app also writes here
+      - ./config:/config:ro # VPN file, sounds/, menu.yaml
+    # Only for the built-in VPN client:
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun"]
+```
+
+What is different from the app:
+
+- **Home Assistant** is reached directly at `HA_URL` with `HA_TOKEN`. Create
+  the token in Home Assistant under your profile, Security, Long-lived access
+  tokens, and keep it out of the compose file (an `.env` file next to it).
+- **Options** are the same as in the app, written by hand in
+  `data/options.json` (or `data/options.yaml`).
+- **MQTT** is not found automatically: set `mqtt.host` (and `port`, `username`,
+  `password`, `ssl` as needed). MQTT gives the status entities and is how
+  commands arrive.
+- **Commands** are published to the topic `phone_bridge/command` as JSON, since
+  the `hassio.app_stdin` action does not exist:
+
+  ```yaml
+  action: mqtt.publish
+  data:
+    topic: phone_bridge/command
+    payload: '{"command": "call", "target": "dana", "tone": "alert"}'
+  ```
+
+  Do not set `retain`; retained commands are ignored. Protect the broker with a
+  user name and password: whoever can publish to it can place calls.
+- **PIN chosen on the phone** (`set_pin`) is saved to `data/pin` and wins over
+  `pin` in the options. Delete the file to go back to the options.
+- **Network.** No host networking is needed. The container must reach Home
+  Assistant, the MQTT broker and the PBX. `NET_ADMIN` and `/dev/net/tun` are
+  only for the built-in VPN client, whose tunnel stays inside this container.
+  For a PBX on your LAN that cannot handle NAT, publish UDP ports 5060, 10000
+  and 10001 and set `sip.public_address`.
+
+Events (`phone_bridge_call`, `phone_bridge_dtmf`, `phone_bridge_menu`,
+`phone_bridge_pin`) arrive in Home Assistant the same way in both modes.
+
+Under the Supervisor you can also turn on commands over MQTT with
+`mqtt.commands: true`; it is off by default there.
 
 ## Security notes
 

@@ -114,9 +114,12 @@ def write_tone(path: Path, freq: int, seconds: float, rate: int = 16000) -> None
 MOCK_URL = ""
 
 
-def mock(path: str, body=None):
-    """Read or set the mock Home Assistant's state (events, tts, states, mqtt)."""
-    data = json.dumps(body).encode() if body is not None else None
+_READ = object()
+
+
+def mock(path: str, body=_READ):
+    """Read the mock Home Assistant's state (events, tts, states, ...), or set it when a value is given."""
+    data = None if body is _READ else json.dumps(body).encode()
     request = urllib.request.Request(f"{MOCK_URL}/test/{path}", data=data, method="POST" if data else "GET")
     with urllib.request.urlopen(request, timeout=5) as response:
         return json.loads(response.read() or b"null")
@@ -164,11 +167,22 @@ class App:
     """One run of the app container."""
 
     def __init__(
-        self, options: dict, config_files: dict[str, Path] | None = None, text_files: dict[str, str] | None = None
+        self,
+        options: dict,
+        config_files: dict[str, Path] | None = None,
+        text_files: dict[str, str] | None = None,
+        env: dict[str, str] | None = None,
+        reuse: App | None = None,
+        attach_stdin: bool = True,
     ):
-        self.dir = Path(tempfile.mkdtemp(prefix="phone-bridge-app-", dir=SHARED))
-        (self.dir / "data").mkdir()
-        (self.dir / "config" / "sounds").mkdir(parents=True)
+        """env: container environment (default: as under the Supervisor).
+        reuse: start again on the folders of an earlier run (keeps /data)."""
+        if reuse is not None:
+            self.dir = reuse.dir
+        else:
+            self.dir = Path(tempfile.mkdtemp(prefix="phone-bridge-app-", dir=SHARED))
+            (self.dir / "data").mkdir()
+            (self.dir / "config" / "sounds").mkdir(parents=True)
         (self.dir / "data" / "options.json").write_text(json.dumps(options))
         write_tone(self.dir / "config" / "sounds" / "test440.wav", 440, 2.0)
         write_tone(self.dir / "config" / "sounds" / "pin520.wav", 520, 2.0)
@@ -179,12 +193,14 @@ class App:
             (self.dir / "config" / name).write_text(text, encoding="utf-8")
         sh("docker", "rm", "-f", APP_NAME, check=False)
         self.lines: list[str] = []
+        env_args = [arg for key, value in (env or {"SUPERVISOR_TOKEN": "test-token"}).items()
+                    for arg in ("-e", f"{key}={value}")]  # fmt: skip
         self.proc = subprocess.Popen(
-            ["docker", "run", "--rm", "-i", "--name", APP_NAME, "--network", NETWORK,
-             "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
-             "-e", "SUPERVISOR_TOKEN=test-token",
+            ["docker", "run", "--rm", *(["-i"] if attach_stdin else []), "--name", APP_NAME, "--network", NETWORK,
+             "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun", *env_args,
              "-v", f"{self.dir / 'data'}:/data", "-v", f"{self.dir / 'config'}:/config:ro", IMAGE],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            stdin=subprocess.PIPE if attach_stdin else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )  # fmt: skip
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -277,6 +293,7 @@ def incoming(cid: str, digits: str, hold: int) -> None:
 
 def group_direct() -> None:
     print("\n== direct (no VPN): calls, sounds, stream, DTMF, policies, MQTT ==")
+    mock("app_options", None)
     mock("mqtt", True)
     set_block("off")
     app = App(base_options())
@@ -602,6 +619,86 @@ def group_wireguard() -> None:
         app.stop()
 
 
+def mqtt_publish(payload: str, retain: bool = False) -> None:
+    """Publish to the command topic through the bench's broker."""
+    sh("docker", "compose", "exec", "-T", "mqtt", "mosquitto_pub", "-t", "phone_bridge/command",
+       *(["-r"] if retain else []), *(["-m", payload] if payload else ["-n"]))  # fmt: skip
+
+
+def group_standalone() -> None:
+    print("\n== Standalone: no Supervisor, HA_URL + token, commands over MQTT ==")
+    set_block("off")
+    mock("app_options", None)
+    mock("prefixes", [])
+    standalone_env = {"HA_URL": "http://supervisor", "HA_TOKEN": "test-token"}
+    options = base_options(mqtt={"host": "mqtt", "port": 1883})
+    # A retained command left on the broker must never fire.
+    mqtt_publish(json.dumps({"command": "call", "target": "dana"}), retain=True)
+    app = App(options, env=standalone_env, attach_stdin=False)
+    try:
+        check(
+            "starts in standalone mode",
+            app.wait_log("Standalone mode: Home Assistant at http://supervisor", 20) is not None,
+        )
+        if not check("registers with the PBX", app.wait_log("Registered with the PBX")):
+            print(app.log_tail())
+            return
+        check("MQTT from the options: connected, commands accepted",
+              app.wait_log("Commands are accepted on the MQTT topic phone_bridge/command", 15) is not None)  # fmt: skip
+        start = len(events())
+        time.sleep(4)
+        check("a retained command is ignored", app.wait_log("Ignoring a retained command", 2) is not None
+              and wait_event(start, 1, state="dialing") is None)  # fmt: skip
+        mqtt_publish("", retain=True)  # clear it
+
+        # a call ordered over MQTT; events reach Home Assistant at /api/...
+        start, known = len(events()), all_recordings()
+        mock("prefixes", [])
+        mqtt_publish(json.dumps({"command": "call", "target": "dana", "tone": "alert"}))
+        ended = wait_event(start, 30, event_type="phone_bridge_call", state="ended")
+        check("call ordered over MQTT completes", bool(ended) and ended.get("reason") == "completed", str(ended))
+        time.sleep(1.0)
+        rec = recordings("out", known)
+        tones = tone_seconds(rec[-1], [1000]) if rec else {}
+        check("the phone heard the tone", tones.get(1000, 0) >= 0.5, str(tones))
+        prefixes = set(mock("prefixes"))
+        check("Home Assistant is addressed at /api, never through /core", prefixes == {"api"}, str(prefixes))
+        mqtt_publish("call dana")
+        check("a command that is not JSON is ignored", app.wait_log("not valid JSON", 5) is not None)
+
+        # PIN chosen on the phone goes to /data/pin, not to the Supervisor
+        start, log_start = len(events()), len(app.lines)
+        mqtt_publish(json.dumps({"command": "call", "target": "pinner", "steps": [{"set_pin": True}]}))
+        pin_event = wait_event(start, 30, event_type="phone_bridge_pin")
+        check("set_pin: reported as saved", bool(pin_event) and pin_event.get("result") == "saved", str(pin_event))
+        wait_event(start, 15, state="ended", direction="outgoing")
+        mode = app.exec("stat", "-c", "%a", "/data/pin").strip()
+        check("set_pin: the PIN is in /data/pin, readable by its owner only",
+              "2468" in app.exec("cat", "/data/pin") and mode == "600", mode)  # fmt: skip
+        check("set_pin: nothing was sent to a Supervisor", mock("app_options") is None)
+        check("set_pin: the digits are in no log line", not any("2468" in line for line in app.lines[log_start:]))
+
+        # after a restart the saved PIN is still required
+        app.stop()
+        app = App(options, env=standalone_env, reuse=app, attach_stdin=False)
+        if not check("restarts and registers", app.wait_log("Registered with the PBX")):
+            print(app.log_tail())
+            return
+        start = len(events())
+        incoming("0501234567", "2468#ww1#", 6)
+        code = wait_event(start, 25, event_type="phone_bridge_dtmf")
+        check("the saved PIN is required and works after a restart", bool(code) and code.get("code") == "1", str(code))
+        wait_event(start, 20, state="ended", direction="incoming")
+        topics = sh("docker", "compose", "exec", "-T", "mqtt", "mosquitto_sub", "-t", "#", "-v", "-W", "2", check=False)
+        check("status entities are published", "homeassistant/binary_sensor/phone_bridge/registered/config" in topics
+              and '"registered": true' in topics)  # fmt: skip
+        took = app.stop()
+        check("stops cleanly", took < 20, f"{took:.1f}s")
+    finally:
+        app.stop()
+        mqtt_publish("", retain=True)
+
+
 MENU_YAML = """\
 start: main
 menus:
@@ -653,6 +750,7 @@ def group_menu() -> None:
 
 
 GROUPS = {
+    "standalone": group_standalone,
     "menu": group_menu,
     "direct": group_direct,
     "openvpn": group_openvpn,

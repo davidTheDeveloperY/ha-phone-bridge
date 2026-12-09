@@ -112,6 +112,34 @@ configuration:
       wrong_pin:
         name: קוד PIN שגוי
         description: מושמעת אחרי קוד PIN שגוי.
+  mqtt:
+    name: MQTT
+    description: >-
+      בדרך כלל משאירים ריק, ואז ישויות המצב עוברות דרך הברוקר ש-Home Assistant
+      מציע (לדוגמה האפליקציה Mosquitto). ממלאים כדי להשתמש בברוקר אחר, או כדי
+      ש-Home Assistant ישלח פקודות דרך MQTT.
+    fields:
+      host:
+        name: כתובת הברוקר
+        description: שם או כתובת IP של ברוקר MQTT משלכם.
+      port:
+        name: פורט
+        description: ברירת המחדל היא 1883.
+      username:
+        name: שם משתמש
+        description: להשאיר ריק אם הברוקר לא דורש התחברות.
+      password:
+        name: סיסמה
+        description: להשאיר ריק אם הברוקר לא דורש התחברות.
+      ssl:
+        name: TLS
+        description: להתחבר לברוקר ב-TLS.
+      commands:
+        name: קבלת פקודות דרך MQTT
+        description: >-
+          לקבל פקודות גם ב-topic בשם phone_bridge/command (אותן פקודות כמו
+          בפעולה hassio.app_stdin). מי שיכול לפרסם לברוקר יוכל אז לחייג לאנשי
+          הקשר שלכם.
   menu_file:
     name: קובץ תפריט
     description: >-

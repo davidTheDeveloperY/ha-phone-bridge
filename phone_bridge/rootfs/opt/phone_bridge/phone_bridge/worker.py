@@ -19,7 +19,7 @@ from .bridge import Bridge
 from .config import CONFIG_DIR, ConfigError, load
 from .ha import HomeAssistant
 from .log import setup
-from .menu import load_menu
+from .menu import check_streams, load_menu
 from .mqtt import MqttStatus
 from .net import resolve, route_device, source_address
 
@@ -66,7 +66,9 @@ def main() -> int:
     bridge = Bridge(cfg, ha, player)
     if cfg.menu_file:
         try:
-            bridge.menu_tree = load_menu(CONFIG_DIR / cfg.menu_file)
+            tree = load_menu(CONFIG_DIR / cfg.menu_file)
+            check_streams(tree, {stream.name: bool(stream.talk_url) for stream in cfg.streams})
+            bridge.menu_tree = tree
             _LOG.info(
                 "Phone menu loaded from %s: %d menu(s), starts at '%s'",
                 cfg.menu_file, len(bridge.menu_tree.menus), bridge.menu_tree.start,

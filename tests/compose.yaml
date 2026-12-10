@@ -14,8 +14,10 @@ services:
     ports: ["127.0.0.1::80"]   # test control API, on a free local port
     networks: [bench]
   go2rtc:
-    image: alexxit/go2rtc:latest
-    volumes: ["./go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro"]
+    # Same go2rtc release that Frigate 0.18 ships. Plays the "cameras" of the
+    # tests; the door camera also has a speaker (see go2rtc/go2rtc.yaml).
+    image: alexxit/go2rtc:1.9.14
+    volumes: ["./go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro", "${SHARED:?}:/shared"]
     networks: [bench]
   mqtt:
     image: eclipse-mosquitto:2

@@ -116,7 +116,7 @@ exactly.
 
 | Option | Meaning |
 | --- | --- |
-| `streams` | List of `name` and `url` (rtsp://, http://, https://, rtmp://). Commands refer to a stream by name, so camera passwords stay in the app options. |
+| `streams` | List of `name` and `url` (rtsp://, http://, https://, rtmp://). Commands refer to a stream by name, so camera passwords stay in the app options. Optional `talk_url` (rtsp://) for speaking to the camera, see [Talking to a camera](#talking-to-a-camera-intercom). |
 | `tts_engine` | Text-to-speech entity for spoken messages, for example `tts.google_translate_en_com`. |
 | `tts_language` | Language for the engine, for example `he`. |
 | `codecs` | Audio codecs in order of preference. Default `PCMU`, `PCMA`. |
@@ -142,7 +142,8 @@ Send commands with the `hassio.app_stdin` action; `input` is the command.
 | `call` | `target`, then what to play (below), `keep_open` | Calls a contact or number. After playing, the call ends, unless `keep_open: true` (then it waits for key presses until `idle_timeout`). Without anything to play it sounds the `alert` tone twice. |
 | `say` | `message`, `language`, `tts_engine`, `repeat` | Speaks in the current call. |
 | `play` | `play` (file name) | Plays a sound file in the current call. |
-| `stream` | `stream` (name), `duration` | Connects a live stream to the current call. Without `duration` it stays until the call ends. |
+| `stream` | `stream` (name), `duration` | Connects a live stream to the current call. Without `duration` it stays until the call ends or the caller presses `*`. |
+| `talk` | `talk` (stream name), `duration` | Two-way audio with a camera: like `stream`, and the caller's voice goes to the stream's `talk_url`. See [Talking to a camera](#talking-to-a-camera-intercom). |
 | `tone` | `tone`: `ready`, `ok`, `error`, `beep`, `alert` | Plays a signal tone. |
 | `steps` | `steps`: list | Plays several things in order (below). |
 | `menu` | `menu` (name, optional) | Puts the current call into the menu tree, at the start menu or the named one. `menu: "off"` leaves it. See [Phone menu with sub-menus](#phone-menu-with-sub-menus). |
@@ -171,8 +172,8 @@ data:
 ```
 
 Step types: `tone`, `play`, `say` (with optional `language`, `tts_engine`,
-`repeat`), `stream` (with optional `duration` in seconds), `wait` (seconds),
-`set_pin` and `hangup`.
+`repeat`), `stream` and `talk` (with optional `duration` in seconds), `wait`
+(seconds), `set_pin` and `hangup`.
 
 ### Setting the PIN on the phone
 
@@ -280,6 +281,71 @@ conditions:
   - "{{ trigger.event.data.name in ['dana', 'alex'] }}"
 ```
 
+## Talking to a camera (intercom)
+
+With a camera that has two-way audio (a doorbell, for example) a call can be an
+intercom: the caller hears the camera and what the caller says comes out of the
+camera's speaker.
+
+Give the stream a `talk_url` next to its `url`:
+
+```yaml
+streams:
+  - name: door
+    url: rtsp://go2rtc:8554/door # what the caller hears
+    talk_url: rtsp://go2rtc:8554/door?backchannel=1 # where the caller's voice goes
+```
+
+**Through go2rtc (recommended).** go2rtc (also the one inside Frigate) already
+holds the camera; `?backchannel=1` on its RTSP address asks it for a talk track
+and it passes the audio on. The camera keeps one connection. The go2rtc stream
+must have two-way audio enabled, that is, its camera source must not end with
+`#backchannel=0`. If your main stream needs `#backchannel=0` (some doorbells
+misbehave otherwise), add a second go2rtc stream for talking:
+
+```yaml
+# go2rtc.yaml
+streams:
+  door: rtsp://user:pass@192.168.1.20:554/stream#backchannel=0
+  door_talk: rtsp://user:pass@192.168.1.20:554/stream
+```
+
+and use `talk_url: rtsp://go2rtc:8554/door_talk?backchannel=1`.
+
+**Straight to the camera.** A `talk_url` without `backchannel=1` is treated as an
+ONVIF (Profile T) camera: `rtsp://user:pass@192.168.1.20:554/stream`. This
+opens one more connection to the camera.
+
+The camera's talk track must accept PCMU, PCMA or L16 at 8 kHz, which nearly
+all do. If it does not, the log says what it offers.
+
+Start it with the `talk` step or command; `duration` is optional:
+
+```yaml
+action: hassio.app_stdin
+data:
+  app: local_phone_bridge
+  input:
+    command: call
+    target: dana
+    steps:
+      - tone: alert
+      - talk: door
+        duration: 120
+```
+
+- The caller ends it with `*`; the call itself goes on (codes, menu).
+- Codes typed during the talk still arrive as `phone_bridge_dtmf` events, so
+  "press 1 to open the door" is an ordinary automation.
+- If the talk track cannot be opened, the caller still hears the camera and the
+  log explains why speaking is not available.
+- Expect some echo: the camera's microphone hears its own speaker.
+
+A doorbell that calls you: trigger on the ring, place a call with
+`steps: [{talk: door}]` and `keep_open: true`, and handle the code that opens
+the door. In a [phone menu](#phone-menu-with-sub-menus) a key can start it
+directly: `"1": { talk: door }` (or `{ stream: door }` to only listen).
+
 ## Phone menu with sub-menus
 
 For more than a handful of codes, describe a menu in a YAML file, put it in the
@@ -308,7 +374,11 @@ menus:
 
 - A caller reaches the `start` menu when the call is answered (after the PIN,
   if one is set). A key acts the moment it is pressed; no `#` is needed.
-- A key opens another menu (`menu:`) or fires an action (`action:`).
+- A key opens another menu (`menu:`) or fires an action (`action:`). A key
+  can also start a live stream or an intercom by itself, without an
+  automation: `{ stream: name }` or `{ talk: name }`, optionally with
+  `duration`. It ends with `*` (back) or when the time is up, and the menu is
+  spoken again.
 - In every menu `*` returns to the previous menu and `0` plays the menu again.
   Change them with `back_key:` and `repeat_key:` at the top of the file.
 - `then:` says where the caller goes after an action: `stay` (default), `back`
@@ -434,8 +504,8 @@ Under the Supervisor you can also turn on commands over MQTT with
 ## Limits of this version
 
 - One call at a time; a second caller hears busy.
-- Audio goes one way out of Home Assistant (messages and streams). Talking back
-  to a camera's speaker is planned.
+- Talking to a camera needs two-way audio over RTSP (ONVIF Profile T, directly
+  or through go2rtc) with a G.711 or L16 talk track at 8 kHz.
 - No SIP over TLS and no SRTP yet.
 
 ## Troubleshooting

@@ -94,7 +94,9 @@ configuration:
     name: זרמי שמע
     description: >-
       זרמים חיים עם שם (rtsp://‏, http://‏, https://‏, rtmp://) שאפשר להאזין
-      להם בשיחה, לדוגמה מצלמה מ-go2rtc או מ-Frigate.
+      להם בשיחה, לדוגמה מצלמה מ-go2rtc או מ-Frigate. מוסיפים talk_url
+      (rtsp://) כדי גם לדבר אל המצלמה. ל-go2rtc:
+      rtsp://host:8554/stream?backchannel=1.
   prompts:
     name: הודעות מדוברות למתקשרים
     description: >-

@@ -5,6 +5,8 @@ your phone system**.
 
 - Home Assistant can **call a phone** and play a tone, a sound file, a spoken
   message or the **live audio of a camera**.
+- **Intercom:** talk to a doorbell or camera with two-way audio through the
+  call, directly or through go2rtc.
 - You can **call Home Assistant** and type codes on the keypad. Each code
   becomes an event with the caller's number, for your automations.
 - Optional built-in **OpenVPN / WireGuard client** for a PBX behind a VPN. The
@@ -50,9 +52,10 @@ _Makes Home Assistant a SIP extension of your PBX._
 
 ## Status
 
-Early release (0.1). It is tested end to end against Asterisk, with and without
-OpenVPN and WireGuard (see [tests](tests)). SIP over TLS, SRTP and talking back
-to a camera's speaker are not there yet.
+Early releases (0.x). It is tested end to end against Asterisk, with and
+without OpenVPN and WireGuard, under a mock Supervisor and standalone, and with
+go2rtc for camera audio in both directions (see [tests](tests)). SIP over TLS
+and SRTP are not there yet.
 
 ## Development
 

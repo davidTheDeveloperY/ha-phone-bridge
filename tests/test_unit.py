@@ -577,5 +577,360 @@ class MenuCall(unittest.TestCase):
         self.assertEqual(codes, ["7"])
 
 
+GO2RTC_SDP = (
+    "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=go2rtc\r\nt=0 0\r\n"
+    "m=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\na=control:trackID=0\r\na=recvonly\r\n"
+    "m=audio 0 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=control:trackID=1\r\na=sendonly\r\n"
+)
+
+
+class FakeRtspServer:
+    """Just enough RTSP for the talk-back client: one connection, one talk track."""
+
+    def __init__(self, sdp=GO2RTC_SDP, digest=False):
+        import socket
+        import threading
+
+        self.sdp, self.digest = sdp, digest
+        self.requests, self.packets = [], []
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        conn, _ = self.listener.accept()
+        data = b""
+        try:
+            while True:
+                if data.startswith(b"$"):
+                    if len(data) >= 4 and len(data) >= 4 + int.from_bytes(data[2:4], "big"):
+                        size = int.from_bytes(data[2:4], "big")
+                        self.packets.append((data[1], data[4 : 4 + size]))
+                        data = data[4 + size :]
+                        continue
+                elif b"\r\n\r\n" in data:
+                    head, data = data.split(b"\r\n\r\n", 1)
+                    lines = head.decode().split("\r\n")
+                    method, url = lines[0].split()[:2]
+                    headers = {k.lower(): v.strip() for k, v in (line.split(":", 1) for line in lines[1:])}
+                    self.requests.append((method, url, headers))
+                    conn.sendall(self.answer(method, headers))
+                    if method == "TEARDOWN":
+                        break
+                    continue
+                more = conn.recv(65536)
+                if not more:
+                    break
+                data += more
+        finally:
+            conn.close()
+            self.listener.close()
+
+    def answer(self, method, headers):
+        cseq = headers.get("cseq", "0")
+        if self.digest and "authorization" not in headers:
+            return (
+                f'RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\nWWW-Authenticate: Digest realm="cam", nonce="abc123"\r\n\r\n'
+            ).encode()
+        extra, body = "", ""
+        if method == "DESCRIBE":
+            body = self.sdp
+            extra = f"Content-Type: application/sdp\r\nContent-Length: {len(body)}\r\n"
+        elif method == "SETUP":
+            extra = "Transport: RTP/AVP/TCP;unicast;interleaved=2-3\r\nSession: s3ss10n;timeout=60\r\n"
+        return f"RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\n{extra}\r\n{body}".encode()
+
+
+class Backchannel(unittest.TestCase):
+    def frames(self, count=5):
+        import struct
+
+        return [struct.pack("<160h", *[((i * 37 + n * 911) % 60000) - 30000 for i in range(160)]) for n in range(count)]
+
+    def test_g711_matches_the_reference_implementation(self):
+        import struct
+
+        from phone_bridge import backchannel
+
+        try:
+            import audioop
+        except ImportError:  # removed from newer Python versions
+            self.skipTest("audioop is not available")
+        pcm = struct.pack("<65536h", *range(-32768, 32768))
+        self.assertEqual(backchannel.encode(pcm, "PCMU"), audioop.lin2ulaw(pcm, 2))
+        self.assertEqual(backchannel.encode(pcm, "PCMA"), audioop.lin2alaw(pcm, 2))
+        self.assertEqual(backchannel.encode(b"\x01\x02\x03\x04", "L16"), b"\x02\x01\x04\x03")
+        self.assertEqual(
+            backchannel.upsample(struct.pack("<3h", 0, 100, 200)), struct.pack("<6h", 0, 50, 100, 150, 200, 200)
+        )
+
+    def test_finds_the_talk_track(self):
+        from phone_bridge import backchannel
+
+        self.assertEqual(backchannel.find_backchannel(GO2RTC_SDP), ("trackID=1", 0, "PCMU", 8000))
+        camera = (
+            "v=0\r\nm=video 0 RTP/AVP 96\r\na=control:track1\r\na=recvonly\r\n"
+            "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/16000\r\na=control:track2\r\na=recvonly\r\n"
+            "m=audio 0 RTP/AVP 8 0\r\na=control:rtsp://cam/track3\r\na=sendonly\r\n"
+        )
+        self.assertEqual(backchannel.find_backchannel(camera), ("rtsp://cam/track3", 8, "PCMA", 8000))
+        wide = "v=0\r\nm=audio 0 RTP/AVP 97\r\na=rtpmap:97 L16/16000\r\na=control:t\r\na=sendonly\r\n"
+        self.assertEqual(backchannel.find_backchannel(wide), ("t", 97, "L16", 16000))
+        with self.assertRaises(backchannel.TalkError):  # a stream without two-way audio
+            backchannel.find_backchannel("v=0\r\nm=audio 0 RTP/AVP 8\r\na=control:t\r\na=recvonly\r\n")
+        with self.assertRaises(backchannel.TalkError):  # a codec we cannot send
+            backchannel.find_backchannel("v=0\r\nm=audio 0 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\na=sendonly\r\n")
+
+    def talk(self, server, url, count=5):
+        import time
+
+        from phone_bridge import backchannel
+
+        sender = backchannel.BackchannelSender(url, "door")
+        sender.start()
+        frames = self.frames(count)
+        deadline = time.time() + 5
+        while not sender.connected and not sender.error and time.time() < deadline:
+            time.sleep(0.01)
+        for frame in frames:
+            sender.feed(frame)
+        while sender.frames_sent < count and not sender.error and time.time() < deadline:
+            time.sleep(0.01)
+        sender.close()
+        sender.join(3)
+        server.thread.join(3)
+        return sender, frames
+
+    def test_sends_the_call_audio_to_go2rtc(self):
+        import struct
+
+        from phone_bridge import backchannel
+
+        server = FakeRtspServer()
+        url = f"rtsp://127.0.0.1:{server.port}/door?backchannel=1"
+        sender, frames = self.talk(server, url)
+        self.assertEqual(sender.error, "")
+        methods = [method for method, _, _ in server.requests]
+        self.assertEqual(methods, ["DESCRIBE", "SETUP", "PLAY", "TEARDOWN"])
+        describe, setup = server.requests[0], server.requests[1]
+        self.assertNotIn("require", describe[2])  # go2rtc style: the query asks for the talk track
+        self.assertEqual(setup[1], f"{url}/trackID=1")
+        self.assertIn("RTP/AVP/TCP", setup[2]["transport"])
+        self.assertEqual(server.requests[2][2].get("session"), "s3ss10n")
+        self.assertEqual([channel for channel, _ in server.packets], [2] * 5)  # the channel the server chose
+        payloads = [packet[12:] for _, packet in server.packets]
+        self.assertEqual(payloads, [backchannel.encode(frame, "PCMU") for frame in frames])
+        headers = [struct.unpack(">BBHII", packet[:12]) for _, packet in server.packets]
+        self.assertTrue(all(first == 0x80 and payload_type == 0 for first, payload_type, _, _, _ in headers))
+        self.assertEqual([(h[2] - headers[0][2]) & 0xFFFF for h in headers], [0, 1, 2, 3, 4])
+        self.assertEqual([(h[3] - headers[0][3]) & 0xFFFFFFFF for h in headers], [0, 160, 320, 480, 640])
+
+    def test_camera_style_with_login(self):
+        server = FakeRtspServer(digest=True)
+        sender, _ = self.talk(server, f"rtsp://admin:s3cret@127.0.0.1:{server.port}/stream", count=2)
+        self.assertEqual(sender.error, "")
+        methods = [method for method, _, _ in server.requests]
+        self.assertEqual(methods[:3], ["DESCRIBE", "DESCRIBE", "SETUP"])  # asked again with the login
+        describe = server.requests[1]
+        self.assertEqual(describe[2].get("require"), "www.onvif.org/ver20/backchannel")
+        self.assertIn('Digest username="admin"', describe[2].get("authorization", ""))
+        self.assertNotIn("s3cret", str(server.requests))  # the password itself never travels
+        self.assertNotIn("admin:", describe[1])  # and is not in the request URL
+        self.assertEqual(len(server.packets), 2)
+
+    def test_stream_without_a_talk_track(self):
+        sdp = "v=0\r\nm=audio 0 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\na=control:trackID=0\r\na=recvonly\r\n"
+        server = FakeRtspServer(sdp=sdp)
+        sender, _ = self.talk(server, f"rtsp://127.0.0.1:{server.port}/door?backchannel=1", count=1)
+        self.assertIn("no talk-back track", sender.error)
+        self.assertEqual(server.packets, [])
+
+    def test_nothing_listening(self):
+        import socket
+
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        from phone_bridge import backchannel
+
+        sender = backchannel.BackchannelSender(f"rtsp://user:pw@127.0.0.1:{port}/x?backchannel=1")
+        sender.start()
+        sender.join(8)
+        self.assertTrue(sender.error)
+        self.assertNotIn("pw", sender.error)
+
+
+class FakeTalker:
+    def __init__(self, url, label):
+        self.url, self.label, self.error, self.closed, self.fed = url, label, "", False, []
+
+    def feed(self, pcm):
+        self.fed.append(pcm)
+
+    def close(self):
+        self.closed = True
+
+
+class TalkEngine(FakeEngine):
+    def __init__(self):
+        super().__init__()
+        self.sink = None
+
+    def start_capture(self, call, sink):
+        self.sink = sink
+        self.log.append(("capture", "on"))
+
+    def stop_capture(self):
+        if self.sink is not None:
+            self.log.append(("capture", "off"))
+        self.sink = None
+
+
+class Talk(unittest.TestCase):
+    """The talk step against the real Bridge, with a fake SIP engine and a fake talker."""
+
+    STREAMS = [
+        {"name": "door", "url": "rtsp://go2rtc:8554/door", "talk_url": "rtsp://go2rtc:8554/door?backchannel=1"},
+        {"name": "yard", "url": "rtsp://go2rtc:8554/yard"},
+    ]
+
+    def setUp(self):
+        self.now = 0.0
+        self.api = FakeApi()
+        self.talkers = []
+
+        def make_talker(url, label):
+            self.talkers.append(FakeTalker(url, label))
+            return self.talkers[-1]
+
+        self.bridge = bridge.Bridge(
+            cfg(contacts=[{"name": "dana", "number": "0501234567"}], streams=self.STREAMS, dtmf_timeout=1),
+            self.api,
+            audio.Player(),
+            clock=lambda: self.now,
+            make_source=lambda source, live, label: audio.ToneSource("alert"),
+            background=lambda fn: fn(),
+            make_talker=make_talker,
+        )
+        self.engine = self.bridge.engine = TalkEngine()
+        self.call = object()
+        self.bridge.on_incoming(self.call, '"Dana" <sip:0501234567@pbx>')
+        self.bridge.tick()
+        self.bridge.on_call_state(self.call, "answered", 200, "OK")
+
+    def tick(self, seconds=0.1):
+        for _ in range(max(1, int(seconds / 0.02))):
+            self.now += 0.02
+            self.bridge.tick()
+
+    def test_talk_command_connects_both_directions(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door"})
+        self.tick()
+        self.assertEqual(self.bridge.session.step.label, "talk door")
+        self.assertEqual(
+            (self.talkers[0].url, self.talkers[0].label), ("rtsp://go2rtc:8554/door?backchannel=1", "door")
+        )
+        self.engine.sink(b"\x00" * 320)  # what the caller says reaches the talker
+        self.assertEqual(len(self.talkers[0].fed), 1)
+        self.assertIsNotNone(self.bridge.player.source)  # and the caller hears the stream
+
+    def test_star_ends_the_talk_and_keeps_the_call(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door"})
+        self.tick()
+        self.bridge.on_dtmf(self.call, "*")
+        self.assertTrue(self.talkers[0].closed)
+        self.assertIsNone(self.engine.sink)
+        self.assertIsNone(self.bridge.session.step)
+        self.assertIsNotNone(self.bridge.session)
+        self.assertNotIn(("hangup", 0), self.engine.log)
+
+    def test_codes_still_arrive_during_a_talk(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door"})
+        self.tick()
+        self.bridge.on_dtmf(self.call, "1")
+        self.tick(1.2)
+        codes = [data["code"] for kind, data in self.api.events if kind == bridge.EVENT_DTMF]
+        self.assertEqual(codes, ["1"])
+        self.assertFalse(self.talkers[0].closed)  # opening the door does not end the conversation
+
+    def test_duration_ends_it(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door", "duration": 2})
+        self.tick(1.5)
+        self.assertFalse(self.talkers[0].closed)
+        self.tick(1.0)
+        self.assertTrue(self.talkers[0].closed)
+        self.assertIsNone(self.engine.sink)
+
+    def test_hanging_up_closes_the_talk(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door"})
+        self.tick()
+        self.bridge.on_call_state(self.call, "ended", 200, "OK")
+        self.assertTrue(self.talkers[0].closed)
+        self.assertIsNone(self.bridge.session)
+
+    def test_another_command_closes_the_talk(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door"})
+        self.tick()
+        self.bridge.handle_command({"command": "tone", "tone": "ok"})
+        self.assertTrue(self.talkers[0].closed)
+
+    def test_listening_goes_on_when_talking_is_not_possible(self):
+        self.bridge.handle_command({"command": "talk", "talk": "door"})
+        self.tick()
+        self.talkers[0].error = "the stream has no talk-back track"
+        self.tick()
+        self.assertTrue(self.talkers[0].closed)
+        self.assertEqual(self.bridge.session.step.label, "talk door")  # still listening
+        self.assertIsNotNone(self.bridge.player.source)
+
+    def test_stream_without_talk_url_is_refused(self):
+        self.bridge.handle_command({"command": "talk", "talk": "yard"})
+        self.tick()
+        self.assertEqual(self.talkers, [])
+        with self.assertRaises(bridge.CommandError):
+            bridge.parse_steps(self.bridge.cfg, {"talk": "yard"})
+        with self.assertRaises(ConfigError):
+            cfg(streams=[{"name": "x", "url": "rtsp://a/b", "talk_url": "http://a/b"}])
+
+    def test_menu_key_starts_a_talk_and_star_goes_back(self):
+        tree = menu.parse_menu(
+            {
+                "menus": {
+                    "main": {"keys": {"1": {"menu": "door"}}},
+                    "door": {"keys": {"1": {"talk": "door"}, "2": {"stream": "yard", "duration": 30}}},
+                }
+            }
+        )
+        menu.check_streams(tree, {"door": True, "yard": False})
+        with self.assertRaises(ConfigError):
+            menu.check_streams(tree, {"door": False, "yard": False})  # talk needs a talk_url
+        with self.assertRaises(ConfigError):
+            menu.check_streams(tree, {"door": True})  # unknown stream
+        self.bridge.handle_command({"command": "hangup"})
+        self.bridge.on_call_state(self.call, "ended", 200, "OK")
+        self.bridge.menu_tree = tree
+        self.call = object()
+        self.bridge.on_incoming(self.call, '"Dana" <sip:0501234567@pbx>')
+        self.bridge.tick()
+        self.bridge.on_call_state(self.call, "answered", 200, "OK")
+        for key in "11":
+            self.now += 0.3
+            self.bridge.on_dtmf(self.call, key)
+            self.bridge.tick()
+        self.assertEqual(self.bridge.session.step.label, "talk door")
+        self.assertEqual(len(self.talkers), 1)
+        events = [data for kind, data in self.api.events if kind == bridge.EVENT_MENU]
+        self.assertEqual((events[-1]["action"], events[-1]["stream"], events[-1]["menu"]), ("talk", "door", "door"))
+        self.bridge.on_dtmf(self.call, "*")
+        self.bridge.tick()
+        self.assertTrue(self.talkers[0].closed)
+        self.assertEqual(self.bridge.session.menu, "main")
+        self.assertTrue(getattr(self.bridge.session.step, "menu_announcement", False))
+
+
 if __name__ == "__main__":
     unittest.main()

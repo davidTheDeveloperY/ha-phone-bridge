@@ -248,6 +248,7 @@ def base_options(**overrides) -> dict:
             {"name": "sleeper", "number": "0503333333"},
             {"name": "presser", "number": "0504444444"},
             {"name": "pinner", "number": "0505555555"},
+            {"name": "talker", "number": "0506666666"},
         ],
         "outgoing_calls": "contacts",
         "incoming_calls": "contacts",
@@ -619,6 +620,69 @@ def group_wireguard() -> None:
         app.stop()
 
 
+def raw_tone_seconds(path: Path, frequencies: list[int]) -> dict[int, float]:
+    """tone_seconds() for a headerless 16-bit 8 kHz mono file."""
+    data = path.read_bytes() if path.exists() else b""
+    if len(data) < 3200:
+        return {frequency: 0.0 for frequency in frequencies}
+    copy = path.with_suffix(".check.wav")
+    with wave.open(str(copy), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(8000)
+        wav.writeframes(data[: len(data) // 2 * 2])
+    return tone_seconds(copy, frequencies)
+
+
+def group_talk() -> None:
+    print("\n== Talk-back: the caller hears the camera and speaks through its speaker (go2rtc) ==")
+    set_block("off")
+    door = {"name": "door", "url": "rtsp://go2rtc:8554/door", "talk_url": "rtsp://go2rtc:8554/door?backchannel=1"}
+    quiet = {"name": "yard", "url": "rtsp://go2rtc:8554/tone", "talk_url": "rtsp://go2rtc:8554/tone?backchannel=1"}
+    app = App(base_options(streams=[door, quiet]))
+    spoken = SHARED / "talk.raw"
+    try:
+        if not check("registers with the PBX", app.wait_log("Registered with the PBX")):
+            print(app.log_tail())
+            return
+        # The called phone "speaks" 600 Hz; the door camera's microphone is 1000 Hz.
+        start, known = len(events()), all_recordings()
+        app.send({"command": "call", "target": "talker", "talk": "door", "duration": 9})
+        check("talk-back opens on go2rtc", app.wait_log(r"Talk-back to 'door' open \(PCMA/8000\)", 25) is not None,
+              app.log_tail(6))  # fmt: skip
+        ended = wait_event(start, 40, event_type="phone_bridge_call", state="ended")
+        check("the call ends when the duration is over", bool(ended) and ended.get("reason") == "completed"
+              and 7 <= ended.get("duration", 0) <= 13, str(ended))  # fmt: skip
+        time.sleep(2.0)
+        rec = recordings("heard", known)
+        heard = tone_seconds(rec[-1], [1000, 600]) if rec else {}
+        check("the caller heard the camera", heard.get(1000, 0) >= 4.0, str(heard))
+        said = raw_tone_seconds(spoken, [600, 1000])
+        check(
+            "the camera's speaker got the caller's voice",
+            said.get(600, 0) >= 4.0,
+            f"{said} ({spoken.stat().st_size if spoken.exists() else 0} bytes)",
+        )
+        check("the camera's own sound was not sent back to it", said.get(1000, 0) == 0, str(said))
+
+        # A stream without two-way audio: the caller still hears it, the log says why speaking is off.
+        start, known, log_start = len(events()), all_recordings(), len(app.lines)
+        app.send({"command": "call", "target": "talker", "talk": "yard", "duration": 5})
+        check("no talk track: reported in the log",
+              app.wait_log("Talk-back to 'yard' is not available", 25, log_start) is not None, app.log_tail(6))  # fmt: skip
+        ended = wait_event(start, 30, event_type="phone_bridge_call", state="ended")
+        time.sleep(1.0)
+        rec = recordings("heard", known)
+        heard = tone_seconds(rec[-1], [1000]) if rec else {}
+        check(
+            "no talk track: the caller still hears the stream",
+            bool(ended) and heard.get(1000, 0) >= 2.5,
+            f"{ended} {heard}",
+        )
+    finally:
+        app.stop()
+
+
 def mqtt_publish(payload: str, retain: bool = False) -> None:
     """Publish to the command topic through the bench's broker."""
     sh("docker", "compose", "exec", "-T", "mqtt", "mosquitto_pub", "-t", "phone_bridge/command",
@@ -750,6 +814,7 @@ def group_menu() -> None:
 
 
 GROUPS = {
+    "talk": group_talk,
     "standalone": group_standalone,
     "menu": group_menu,
     "direct": group_direct,

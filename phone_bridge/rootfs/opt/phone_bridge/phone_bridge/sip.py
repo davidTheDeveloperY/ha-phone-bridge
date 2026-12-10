@@ -62,6 +62,7 @@ class _Port(pj.AudioMediaPort):
     def __init__(self, player: Player):
         super().__init__()
         self._player = player
+        self.sink = None  # callable that takes the call's audio, one 20 ms frame at a time
 
     def onFrameRequested(self, frame):  # noqa: N802 - pjsua2 callback name
         data = self._player.pull()
@@ -69,6 +70,11 @@ class _Port(pj.AudioMediaPort):
             frame.type = pj.PJMEDIA_FRAME_TYPE_AUDIO
             frame.buf = pj.ByteVector(data)
             frame.size = len(data)
+
+    def onFrameReceived(self, frame):  # noqa: N802 - the call's audio, when something listens
+        sink = self.sink
+        if sink is not None and frame.type == pj.PJMEDIA_FRAME_TYPE_AUDIO:
+            sink(bytes(frame.buf))
 
 
 class _Account(pj.Account):
@@ -95,6 +101,7 @@ class _Call(pj.Call):
         super().__init__(account, call_id)
         self._engine = engine
         self._saw_dtmf_event = False
+        self.audio = None  # the call's audio media once it is active
 
     def onCallState(self, prm):  # noqa: N802
         info = self.getInfo()
@@ -107,6 +114,9 @@ class _Call(pj.Call):
             self._engine.listener.on_call_state(self, "ended", code, reason)
             # Deleting a call inside its own callback is not allowed; the
             # engine drops it on the next poll().
+            self.audio = None
+            if self._engine.capturing is self:
+                self._engine.stop_capture()
             self._engine.calls.discard(self)
             self._engine.graveyard.append(self)
 
@@ -114,7 +124,10 @@ class _Call(pj.Call):
         info = self.getInfo()
         for index, media in enumerate(info.media):
             if media.type == pj.PJMEDIA_TYPE_AUDIO and media.status == pj.PJSUA_CALL_MEDIA_ACTIVE:
-                self._engine.port.startTransmit(self.getAudioMedia(index))
+                self.audio = self.getAudioMedia(index)
+                self._engine.port.startTransmit(self.audio)
+                if self._engine.capturing is self:
+                    self.audio.startTransmit(self._engine.port)
 
     def onDtmfEvent(self, prm):  # noqa: N802 - RFC 4733 and SIP INFO
         self._saw_dtmf_event = True
@@ -137,6 +150,7 @@ class SipEngine:
         self.endpoint: pj.Endpoint | None = None
         self.account: _Account | None = None
         self.port: _Port | None = None
+        self.capturing: _Call | None = None  # the call whose audio goes to port.sink
 
     # -- lifecycle -------------------------------------------------------
 
@@ -279,6 +293,33 @@ class SipEngine:
             call.hangup(prm)  # type: ignore[attr-defined]
         except pj.Error as err:
             _LOG.debug("hangup: %s", err.reason)
+
+    def start_capture(self, call: object, sink) -> None:
+        """Hand the call's incoming audio to sink(pcm), 20 ms frames of 8 kHz 16-bit mono.
+
+        sink runs on PJSIP's media thread and must not block.
+        """
+        assert self.port is not None
+        self.stop_capture()
+        self.port.sink = sink
+        self.capturing = call  # type: ignore[assignment]
+        audio = getattr(call, "audio", None)
+        if audio is not None:
+            try:
+                audio.startTransmit(self.port)
+            except pj.Error as err:
+                _LOG.warning("Could not capture the call's audio: %s", err.reason)
+
+    def stop_capture(self) -> None:
+        call, self.capturing = self.capturing, None
+        if self.port is not None:
+            self.port.sink = None
+        audio = getattr(call, "audio", None)
+        if audio is not None and self.port is not None and call in self.calls:
+            try:
+                audio.stopTransmit(self.port)
+            except pj.Error:
+                pass
 
     @staticmethod
     def send_dtmf(call: object, digits: str) -> None:

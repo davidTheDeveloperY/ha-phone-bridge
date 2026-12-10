@@ -61,6 +61,9 @@ class Step:
     def done(self, bridge: Bridge, now: float) -> bool:
         raise NotImplementedError
 
+    def close(self, bridge: Bridge) -> None:
+        """Release what the step holds. Called once, when it ends or is replaced."""
+
 
 class ToneStep(Step):
     def __init__(self, name: str):
@@ -183,6 +186,8 @@ class SayStep(Step):
 
 
 class StreamStep(Step):
+    stoppable = True  # the caller ends it with *
+
     def __init__(self, cfg: Config, name: str, duration: float | None = None):
         stream = cfg.stream(name)
         if stream is None:
@@ -228,6 +233,39 @@ class StreamStep(Step):
         bridge.player.stop()
         self._source, self._retry_at = None, now + 2
         return False
+
+
+class TalkStep(StreamStep):
+    """Two-way audio with a camera: the caller hears the stream and what the
+    caller says goes to the camera's speaker (the stream's talk_url)."""
+
+    def __init__(self, cfg: Config, name: str, duration: float | None = None):
+        super().__init__(cfg, name, duration)
+        stream = cfg.stream(name)
+        if stream is None or not stream.talk_url:
+            raise CommandError(f"stream '{name}' has no talk_url in the app options")
+        self._talk_url = stream.talk_url
+        self.label = f"talk {stream.name}"
+        self._talker = None
+        self._reported = False
+
+    def start(self, bridge: Bridge) -> None:
+        super().start(bridge)
+        self._talker = bridge.start_talk(self._talk_url, self.name)
+
+    def done(self, bridge: Bridge, now: float) -> bool:
+        talker = self._talker
+        if talker is not None and talker.error and not self._reported:
+            # Keep the listening half; say once why speaking does not work.
+            self._reported = True
+            _LOG.warning("Talk-back to '%s' is not available: %s", self.name, talker.error)
+            bridge.stop_talk(talker)
+        return super().done(bridge, now)
+
+    def close(self, bridge: Bridge) -> None:
+        talker, self._talker = self._talker, None
+        if talker is not None:
+            bridge.stop_talk(talker)
 
 
 class WaitStep(Step):
@@ -410,7 +448,7 @@ def parse_steps(cfg: Config, command: dict) -> list[Step]:
     raw_steps = command.get("steps")
     if raw_steps is None:
         raw_steps = []
-        for key in ("tone", "play", "say", "stream"):
+        for key in ("tone", "play", "say", "stream", "talk"):
             if command.get(key) not in (None, ""):
                 step = {key: command[key]}
                 for extra in ("language", "tts_engine", "repeat", "duration"):
@@ -446,6 +484,8 @@ def parse_steps(cfg: Config, command: dict) -> list[Step]:
                 )
             elif "stream" in raw:
                 steps.append(StreamStep(cfg, str(raw["stream"]), raw.get("duration")))
+            elif "talk" in raw:
+                steps.append(TalkStep(cfg, str(raw["talk"]), raw.get("duration")))
             elif "wait" in raw:
                 steps.append(WaitStep(float(raw["wait"])))
             elif "hangup" in raw:
@@ -453,12 +493,22 @@ def parse_steps(cfg: Config, command: dict) -> list[Step]:
             elif "set_pin" in raw:
                 steps.append(SetPinStep(cfg, raw["set_pin"]))
             else:
-                raise CommandError(f"unknown step {sorted(raw)} (use tone, play, say, stream, wait, set_pin or hangup)")
+                raise CommandError(
+                    f"unknown step {sorted(raw)} (use tone, play, say, stream, talk, wait, set_pin or hangup)"
+                )
         except (TypeError, ValueError) as err:
             if isinstance(err, CommandError):
                 raise
             raise CommandError(f"invalid step {raw}: {err}") from err
     return steps
+
+
+def _default_talker(url: str, label: str):
+    from .backchannel import BackchannelSender
+
+    sender = BackchannelSender(url, label)
+    sender.start()
+    return sender
 
 
 # -- session ---------------------------------------------------------------------
@@ -505,6 +555,7 @@ class Bridge:
         clock: Callable[[], float] = time.monotonic,
         make_source: Callable[[str, bool, str], Source] | None = None,
         background: Callable[[Callable[[], None]], None] | None = None,
+        make_talker: Callable[[str, str], object] | None = None,
     ):
         self.cfg = cfg
         self.ha = ha
@@ -513,6 +564,7 @@ class Bridge:
         self.make_source = make_source or (lambda src, live, label: FfmpegSource(src, live, label))
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bg") if background is None else None
         self.background = background or (lambda fn: self._pool.submit(self._guard, fn))  # type: ignore[union-attr]
+        self.make_talker = make_talker or _default_talker
         self.engine = None  # set by the worker once SIP is up
         self.menu_tree: MenuTree | None = None  # set by the worker when a menu file is configured
         self.session: Session | None = None
@@ -535,6 +587,28 @@ class Bridge:
     def run_soon(self, fn: Callable[[], None]) -> None:
         """Run fn on the main thread at the next tick. Safe from any thread."""
         self._work.put(fn)
+
+    def start_talk(self, url: str, label: str):
+        """Send the current call's audio to a talk-back address. Returns the sender."""
+        talker = self.make_talker(url, label)
+        session = self.session
+        if session is not None and self.engine is not None:
+            self.engine.start_capture(session.call, talker.feed)
+        return talker
+
+    def stop_talk(self, talker) -> None:
+        if self.engine is not None:
+            self.engine.stop_capture()
+        talker.close()
+
+    def _drop_step(self, session: Session) -> None:
+        """Forget the running step, letting it release what it holds."""
+        step, session.step = session.step, None
+        if step is not None:
+            try:
+                step.close(self)
+            except Exception:  # noqa: BLE001
+                _LOG.exception("Closing the step '%s' failed", step.label)
 
     def status(self) -> dict:
         session = self.session
@@ -635,7 +709,7 @@ class Bridge:
         if session.step is not None:
             if not session.step.done(self, now):
                 return
-            session.step = None
+            self._drop_step(session)
             session.last_activity = now
             if self.session is not session:
                 return  # the step ended the call
@@ -671,7 +745,7 @@ class Bridge:
             session.capture.abort(self)
         self.player.stop()
         session.steps.clear()
-        session.step = None
+        self._drop_step(session)
         self.engine.hangup(session.call)
 
     def shutdown(self) -> None:
@@ -692,7 +766,7 @@ class Bridge:
         try:
             if name == "call":
                 self._cmd_call(command)
-            elif name in ("say", "play", "stream", "tone", "steps"):
+            elif name in ("say", "play", "stream", "talk", "tone", "steps"):
                 self._cmd_play(command)
             elif name == "menu":
                 self._cmd_menu(command)
@@ -734,7 +808,7 @@ class Bridge:
             session.hangup_at = None
             hangup_when_done = True
         self.player.stop()
-        session.step = None
+        self._drop_step(session)
         session.steps = deque(steps)
         session.hangup_when_done = hangup_when_done
         session.last_activity = self.clock()
@@ -743,7 +817,7 @@ class Bridge:
         self._require_active()
         steps = parse_steps(self.cfg, command)
         if not steps:
-            raise CommandError("nothing to play: give say, play, stream, tone or steps")
+            raise CommandError("nothing to play: give say, play, stream, talk, tone or steps")
         self._set_steps(steps, bool(command.get("hangup_after", False)))
 
     def _cmd_menu(self, command: dict) -> None:
@@ -899,6 +973,7 @@ class Bridge:
             if session.capture is not None:
                 session.capture.abort(self)
             self.player.stop()
+            self._drop_step(session)
             self.session = None
             duration = round(now - session.answered) if session.answered else 0
             result = session.end_reason
@@ -920,7 +995,7 @@ class Bridge:
             return
         if getattr(session.step, "interruptible", False):
             self.player.stop()  # the caller already knows what to press
-            session.step = None
+            self._drop_step(session)
         if session.menu and session.authenticated and self.menu_tree is not None:
             self._menu_key(session, digit, now)
             return
@@ -929,6 +1004,11 @@ class Bridge:
                 self._code_entered(session)
         elif digit == "*":
             session.digits = ""
+            if getattr(session.step, "stoppable", False):
+                # * ends listening or talking; the call goes on with what comes next.
+                _LOG.info("Call with %s: %s stopped with *", session.who, session.step.label)
+                self.player.stop()
+                self._drop_step(session)
         elif digit.isalnum():
             session.digits = (session.digits + digit)[-32:]
             session.last_digit = now
@@ -950,7 +1030,7 @@ class Bridge:
         if not prompt and not self.cfg.feedback_tones:
             return
         self.player.stop()
-        session.step = None
+        self._drop_step(session)
         session.steps = deque([PromptStep(prompt, "ready", menu_announcement=True)])
 
     def _menu_key(self, session: Session, digit: str, now: float) -> None:
@@ -967,21 +1047,40 @@ class Bridge:
                 self._announce_menu(session)
             elif digit != "#":
                 self.player.stop()
-                session.step = None
+                self._drop_step(session)
                 session.steps = deque([PromptStep("", "error")])
                 session.announce_after_steps = True
             return
         if key.menu:
             self._enter_menu(session, key.menu)
             return
-        _LOG.info("Menu %s, key %s: %s (%s)", menu.name, digit, key.action, session.who)
-        self._event(
-            EVENT_MENU,
-            {"action": key.action, "menu": menu.name, "key": digit, "direction": session.direction,
-             "number": session.number, "name": session.name, "call_id": session.id},
-        )  # fmt: skip
+        action = key.action or ("talk" if key.talk else "stream")
+        _LOG.info("Menu %s, key %s: %s%s (%s)", menu.name, digit, action,
+                  f" {key.talk or key.stream}" if not key.action else "", session.who)  # fmt: skip
+        data = {"action": action, "menu": menu.name, "key": digit, "direction": session.direction,
+                "number": session.number, "name": session.name, "call_id": session.id}  # fmt: skip
+        if not key.action:
+            # Something the app does itself: listen to a stream, or two-way audio.
+            data["stream"] = key.talk or key.stream
+            try:
+                step: Step = (
+                    TalkStep(self.cfg, key.talk, key.duration or None)
+                    if key.talk
+                    else StreamStep(self.cfg, key.stream, key.duration or None)
+                )
+            except CommandError as err:
+                _LOG.warning("Menu %s, key %s: %s", menu.name, digit, err)
+                step = PromptStep("", "error")
+            self._event(EVENT_MENU, data)
+            self.player.stop()
+            self._drop_step(session)
+            session.steps = deque([step])
+            session.announce_at = None
+            session.announce_after_steps = True  # speak the menu again when it ends
+            return
+        self._event(EVENT_MENU, data)
         self.player.stop()
-        session.step = None
+        self._drop_step(session)
         session.steps.clear()
         session.announce_at, session.announce_after_steps = None, False
         if key.then == "hangup":
@@ -998,7 +1097,7 @@ class Bridge:
         if not file and not self.cfg.feedback_tones:
             return
         self.player.stop()
-        session.step = None
+        self._drop_step(session)
         session.steps = deque([PromptStep(file, tone)])
 
     def _feedback(self, session: Session, tone: str) -> None:

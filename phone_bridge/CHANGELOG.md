@@ -4,6 +4,27 @@ All notable changes to this app are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the app uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.6.0
+
+### Added
+
+- Talk-back (intercom): the caller hears a camera and speaks through its
+  speaker at the same time. New `talk` step and command
+  (`{talk: door, duration: 120}`), and a new `talk_url` next to `url` in
+  `streams`. The caller's audio is sent over RTSP to the stream's backchannel:
+  to go2rtc (`rtsp://host:8554/stream?backchannel=1`), so the camera keeps a
+  single connection, or straight to an ONVIF camera. Codecs PCMU, PCMA and L16
+  at 8 kHz.
+- `*` ends listening or talking (`stream`, `talk`); the call goes on.
+- Menu keys can start `stream` or `talk` by themselves
+  (`"1": {talk: door}`), without an automation; the menu is spoken again when
+  it ends.
+
+### Fixed
+
+- Log lines written by other parts of the app in the moment the SIP stack
+  started could be lost.
+
 ## 0.5.0
 
 ### Added

@@ -75,6 +75,7 @@ class Contact:
 class Stream:
     name: str
     url: str
+    talk_url: str = ""  # RTSP address that takes audio for the camera's speaker
 
 
 @dataclass(frozen=True)
@@ -309,7 +310,10 @@ def parse(raw: dict) -> Config:
             raise ConfigError(f"streams: name '{name}' may only use letters, digits, _ and -")
         if not re.match(r"^(rtsps?|https?|rtmp)://", url):
             raise ConfigError(f"streams: '{name}' needs an rtsp://, http(s):// or rtmp:// URL")
-        streams.append(Stream(name, url))
+        talk_url = str(item.get("talk_url") or "").strip()
+        if talk_url and not talk_url.startswith("rtsp://"):
+            raise ConfigError(f"streams: talk_url of '{name}' must be an rtsp:// address")
+        streams.append(Stream(name, url, talk_url))
 
     prompts_raw = raw.get("prompts") or {}
     for key, value in prompts_raw.items():

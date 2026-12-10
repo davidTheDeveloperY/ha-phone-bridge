@@ -94,7 +94,9 @@ configuration:
     name: Audio streams
     description: >-
       Named live streams (rtsp://, http://, https://, rtmp://) that a call can
-      listen to, for example a camera from go2rtc or Frigate.
+      listen to, for example a camera from go2rtc or Frigate. Add talk_url
+      (rtsp://) to also speak to the camera: for go2rtc,
+      rtsp://host:8554/stream?backchannel=1.
   prompts:
     name: Spoken prompts for callers
     description: >-

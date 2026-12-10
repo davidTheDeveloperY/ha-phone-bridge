@@ -1,6 +1,13 @@
-# A "camera" that plays a steady 1000 Hz tone.
+# "Cameras" for the tests.
 streams:
+  # plays a steady 1000 Hz tone
   tone: "exec:ffmpeg -re -f lavfi -i sine=frequency=1000:sample_rate=8000 -c:a pcm_alaw -f rtsp {output}"
+  # a doorbell with two-way audio: the same tone as its microphone, and a
+  # "speaker" that writes whatever it is told to say to /shared/talk.raw
+  # (16-bit 8 kHz mono), so the tests can look at it
+  door:
+    - "exec:ffmpeg -re -f lavfi -i sine=frequency=1000:sample_rate=8000 -c:a pcm_alaw -f rtsp {output}"
+    - "exec:ffmpeg -hide_banner -loglevel error -y -f alaw -ar 8000 -ac 1 -i - -f s16le -flush_packets 1 /shared/talk.raw#backchannel=1#audio=alaw/8000"
 api:
   listen: ":1984"
 rtsp:
